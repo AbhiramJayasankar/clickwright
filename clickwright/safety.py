@@ -84,7 +84,7 @@ class Safety:
         title = win.get("title") or ""
         for rx in self.deny_titles:
             if rx.search(title):
-                return f"window title {title!r} matches a denied pattern"
+                return "the window's title matches a private pattern"  # sent to the model: no title here
         return None
 
     def is_protected(self, win):

@@ -72,10 +72,10 @@ what that provider can see and what the agent can do:
 
 | guard | what it does |
 |---|---|
-| **Redaction** | Windows of denied apps or titles are painted black in every screenshot and zoom, before encoding. The window stack is read front to back, and only opaque windows count as covering what's behind them. Transparent overlays never do, so they can't let content through. |
+| **Redaction** | Windows of denied apps or titles are painted black in every screenshot and zoom, before encoding. The window stack is read front to back, and only opaque windows count as covering what's behind them. Transparent overlays never do, so they can't let content through. A private window's title and element names aren't sent either. |
 | **`--protect-existing`** | Every window open when the run starts, minimised ones included, is treated as private. The agent works only in windows it opens itself. |
 | **Default private list** | Common password managers, UAC and credential prompts, and any window whose title shows a `.env` file. |
-| **Action checks** | Each click, drag and scroll is checked against the window under the pointer. Each keypress and typing action is checked against the focused window. Typing into a password box is refused. Window-switching shortcuts (Win, Alt+Tab) are allowed because they send nothing to the app. |
+| **Action checks** | Each click, drag and scroll is checked against the window under the pointer, and a drag also may not end on a private window. Each keypress and typing action is checked against the focused window. Typing into a password box is refused. Window-switching shortcuts (Win, Alt+Tab) are allowed because they send nothing to the app. |
 | **Kill switch** | Ctrl+Alt+Q, the top-left-corner fail-safe, Ctrl+C. |
 | **`--confirm` / `--dry-run`** | Approve every action, or only log them. |
 
@@ -203,7 +203,7 @@ clickwright/
   runlog.py, viewer.py
 profiles/       model profiles + calibration results
 tasks/          desktop eval tasks (TOML)
-tests/          offline tests: python -m unittest discover -s tests
+tests/          offline tests: python -m unittest discover -s tests (CI runs them on Windows)
 ```
 
 ## Limits

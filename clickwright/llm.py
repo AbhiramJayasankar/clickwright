@@ -3,6 +3,7 @@
 Works with any server that speaks /v1/chat/completions: Token Harbor,
 OpenRouter, DeepSeek, Kimi, DashScope, vLLM, llama.cpp, Ollama...
 """
+import http.client
 import json
 import random
 import time
@@ -84,14 +85,17 @@ class ChatClient:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            text = e.read().decode("utf-8", errors="replace")
+            try:
+                text = e.read().decode("utf-8", errors="replace")
+            except (OSError, http.client.HTTPException):  # connection lost while reading the error
+                text = ""
             retry_after = e.headers.get("Retry-After") if e.headers else None
             err = ModelError(f"HTTP {e.code}: {_short_error(text)}", e.code, text, e.code in RETRY_STATUS)
             err.retry_after = retry_after
             raise err from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+        except (OSError, http.client.HTTPException) as e:  # URLError, timeouts, answers cut off midway
             raise ModelError(f"network error: {e}", retryable=True) from None
-        except json.JSONDecodeError as e:
+        except ValueError as e:  # not JSON, or not even UTF-8
             raise ModelError(f"bad JSON from server: {e}", retryable=True) from None
 
     def models(self):
@@ -106,7 +110,7 @@ class ChatClient:
         if key not in _PRICE_CACHE:
             _PRICE_CACHE[key] = None
             try:
-                for m in self.models():
+                for m in self.models() or []:
                     if isinstance(m, dict) and m.get("id") == self.model:
                         p = m.get("pricing") or {}
                         pin = p.get("input_usd_per_1m", p.get("prompt"))
@@ -149,7 +153,7 @@ class ChatClient:
             attempt += 1
             try:
                 data = self._request("POST", "/chat/completions", body)
-                if "choices" not in data or not data["choices"]:
+                if not isinstance(data, dict) or not data.get("choices"):
                     raise ModelError(f"no choices in response: {json.dumps(data)[:300]}", retryable=True)
                 break
             except ModelError as e:
@@ -187,7 +191,7 @@ class ChatClient:
 def _backoff(attempt, retry_after=None):
     if retry_after:
         try:
-            return min(60.0, float(retry_after))
+            return max(0.0, min(60.0, float(retry_after)))
         except ValueError:
             pass
     return min(30.0, 1.5 * 2 ** (attempt - 1)) * (0.75 + random.random() / 2)
