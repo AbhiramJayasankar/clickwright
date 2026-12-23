@@ -334,10 +334,6 @@ class Keys(unittest.TestCase):
         self.assertEqual(parse_combo("alt f4"), [0x12, 0x73])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Reports(unittest.TestCase):
     def test_run_log_and_html(self):
         import tempfile
@@ -394,3 +390,7 @@ class NavigationKeys(unittest.TestCase):
             self.assertTrue(nav(k), k)
         for k in ("win+l", "ctrl+s", "enter", "esc", "alt+f4", "ctrl+alt+tab", "a"):
             self.assertFalse(nav(k), k)
+
+
+if __name__ == "__main__":
+    unittest.main()

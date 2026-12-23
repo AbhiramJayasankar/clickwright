@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.1 — 2026-12-24
+
+### Fixed
+- The title of a private window no longer reaches the model. It was blacked out of the screenshot but
+  still named in the text beside it when the window had focus, and in the refusal when its title matched
+  a private pattern. `--hints` no longer lists the elements of a private window either.
+- A drag that ends on a private window is refused. Only its starting point was checked before.
+- A connection lost halfway through an answer, an answer that isn't UTF-8 or JSON, and a negative
+  `Retry-After` are handled like other passing errors. They used to end the run with a crash.
+- Text replies: a stray quote mark before the JSON no longer hides the action, code fences inside typed
+  text are kept, `wait(3)` waits 3 seconds, `type('a=1')` types, and prose such as "done (almost)" no
+  longer ends the run.
+- Infinite numbers and an `action` that is an object are reported to the model instead of crashing the
+  run. `left-click` also works inside a `computer` call.
+- Tool calls without an id get one, so their results reach the model.
+- `max_request_mb` counts text outside ASCII at the size it is sent.
+
+### Added
+- Offline tests for reply parsing, coordinates, redaction, private windows, provider errors and retries,
+  and the request size cap. GitHub Actions runs all offline tests on Windows with Python 3.11 and 3.14.
+
 ## 0.1.0 — 2026-11-20
 
 First public release.

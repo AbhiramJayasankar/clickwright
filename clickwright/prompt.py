@@ -39,7 +39,7 @@ def observation_text(obs, convention, step, max_steps, note=""):
         ix, iy = f.screen_to_image(*obs.cursor)
         mx, my = image_to_model(ix, iy, convention, f.image_w, f.image_h)
         parts.append(f"Mouse pointer at ({mx}, {my}).")
-    if obs.foreground:
+    if obs.foreground and not obs.foreground_private:
         title = (obs.foreground.get("title") or "")[:100]
         parts.append(f"Focused window: \"{title}\" ({obs.foreground.get('process') or '?'}).")
     if note:

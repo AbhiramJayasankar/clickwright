@@ -23,6 +23,7 @@ class Observation:
     capture_ms: float = 0.0
     redacted: int = 0                    # number of blacked-out areas
     note: str = ""                       # extra text for the model about this observation
+    foreground_private: bool = False     # keep its title out of the text for the model
 
 
 class Driver:
@@ -128,8 +129,9 @@ class WindowsDriver(Driver):
         png = cap.png()
         elements = []
         if with_elements:
-            hwnd = self._hwnd or (fg.hwnd if fg else None)
-            elements = self._uia.elements(hwnd, region, max_elements=max_elements)
+            win = self._windows.info(self._hwnd) if self._hwnd else fg
+            if win and not (self.protect and self.protect(win.to_dict())):
+                elements = self._uia.elements(win.hwnd, region, max_elements=max_elements)
         cursor = cap.cursor if cap.cursor and region.contains(*cap.cursor) else None
         if elements and self.protect:
             elements = [e for e in elements if not self._in_redacted(e["rect"])]

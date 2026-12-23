@@ -57,6 +57,7 @@ class Agent:
         self.safety.check_kill(self.driver.cursor())
         obs = self.driver.observe(self.profile.max_long_edge, with_elements=self.element_hints,
                                   max_elements=self.profile.max_elements)
+        obs.foreground_private = self.safety.is_protected(obs.foreground)
         obs.note = self.safety.check_foreground(obs.foreground)
         if obs.redacted:
             obs.note = (obs.note + " " if obs.note else "") +                 f"{obs.redacted} private area(s) are blacked out; ignore them."
@@ -81,7 +82,7 @@ class Agent:
             self._evict_to_size(self.profile.max_request_mb * 1_000_000)
 
     def _request_bytes(self):
-        return len(json.dumps(self.messages, ensure_ascii=False).encode("utf-8"))
+        return len(json.dumps(self.messages))  # ASCII, exactly as the client sends it
 
     def _evict_oldest(self):
         """Evict the oldest live screenshot, never the newest. False if nothing left to evict."""
@@ -158,6 +159,8 @@ class Agent:
             # Hovering and window-switching shortcuts send nothing into the app under them.
             harmless = act.name == "move" or (act.name == "key" and s.is_navigation_key(a["keys"]))
             err = None if harmless else s.check_target(act.name, target)
+            if err is None and act.name == "drag" and s.is_protected(d.window_at(sx2, sy2)):
+                err = "refused: the drag ends on a private window"
             if err is None and act.name == "type":
                 err = s.check_typing(d.focused_is_password())
             if err:
@@ -262,6 +265,8 @@ class Agent:
                         break
 
                 if tool_mode and comp.tool_calls:
+                    for i, tc in enumerate(comp.tool_calls, 1):  # some servers leave ids out; results need one
+                        tc["id"] = tc.get("id") or f"call_{step}_{i}"
                     acts = A.from_tool_calls(comp.tool_calls)
                 else:
                     acts = A.from_text(comp.content)

@@ -7,6 +7,7 @@ in the reply. Parsing is deliberately tolerant: models mix spellings
 into one canonical form before anything runs.
 """
 import json
+import math
 import re
 from dataclasses import dataclass
 
@@ -115,10 +116,10 @@ _ALIASES = {
 def _num(v):
     if isinstance(v, bool):
         raise ValueError("boolean is not a number")
-    if isinstance(v, (int, float)):
-        return v
     if isinstance(v, str):
-        return float(v.strip()) if "." in v else int(v.strip())
+        v = float(v.strip()) if "." in v else int(v.strip())
+    if isinstance(v, int) or isinstance(v, float) and math.isfinite(v):  # JSON as Python reads it has NaN, 1e999
+        return v
     raise ValueError(f"not a number: {v!r}")
 
 
@@ -134,12 +135,18 @@ def _pair(v):
     raise ValueError(f"not a coordinate pair: {v!r}")
 
 
+def _clean_name(name):
+    return name.strip().lower().replace("-", "_").replace(" ", "_")
+
+
 def normalise(name, args):
     """Fold aliases into (canonical name, clean args) or raise ValueError."""
-    name = (name or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not isinstance(name, str | None):
+        raise ValueError("the action must be a name, with its arguments beside it")
+    name = _clean_name(name or "")
     args = dict(args or {})
     if name in ("computer", "computer_use", "gui", "mouse", "keyboard", "action") and "action" in args:
-        name = str(args.pop("action")).strip().lower()
+        name = _clean_name(str(args.pop("action")))
     if name in _ALIASES:
         name, implied = _ALIASES[name]
         for k, v in implied.items():
@@ -234,7 +241,9 @@ def from_tool_calls(tool_calls):
 
 
 def _json_objects(text):
-    """Yield top-level {...} substrings (string-aware brace matching)."""
+    """Yield top-level {...} substrings (string-aware brace matching).
+
+    Quotes only count inside braces: prose has stray ones (a 15" monitor)."""
     depth, start, in_str, esc = 0, None, False, False
     for i, ch in enumerate(text):
         if in_str:
@@ -245,7 +254,7 @@ def _json_objects(text):
             elif ch == '"':
                 in_str = False
             continue
-        if ch == '"':
+        if ch == '"' and depth:
             in_str = True
         elif ch == "{":
             if depth == 0:
@@ -263,8 +272,8 @@ _FUNC_RX = re.compile(r"\b([a-z_]+)\s*\(([^()]*)\)", re.I)
 def from_text(text):
     """Actions from a text reply: JSON first, then function-call syntax."""
     actions = []
-    cleaned = re.sub(r"```(?:json)?", "", text or "")
-    for blob in _json_objects(cleaned):
+    text = text or ""
+    for blob in _json_objects(text):
         try:
             obj = json.loads(blob)
         except json.JSONDecodeError:
@@ -299,7 +308,7 @@ def from_text(text):
         if actions:
             return actions
     # Function-call style: click(412, 230) / click(x=412, y=230) / type("hi")
-    for m in _FUNC_RX.finditer(cleaned):
+    for m in _FUNC_RX.finditer(text):
         fname, body = m.group(1), m.group(2)
         try:
             normalise(fname, {})
@@ -307,8 +316,8 @@ def from_text(text):
             if "unknown action" in str(e):
                 continue
         args = {}
-        kw = re.findall(r"(\w+)\s*=\s*('[^']*'|\"[^\"]*\"|\[[^\]]*\]|[^,]+)", body)
-        if kw:
+        if re.match(r"\s*\w+\s*=", body):
+            kw = re.findall(r"(\w+)\s*=\s*('[^']*'|\"[^\"]*\"|\[[^\]]*\]|[^,]+)", body)
             for k, v in kw:
                 v = v.strip()
                 if v[:1] in "'\"":
@@ -330,8 +339,12 @@ def from_text(text):
                     args = {"x": nums[0], "y": nums[1]}
             elif len(nums) >= 2:
                 args = {"x": nums[0], "y": nums[1]}
+            elif nums:
+                args = {"seconds": nums[0]}  # wait(2)
         try:
             cname, cargs = normalise(fname, args)
+            if cname == "answer" and body.strip() and not cargs["text"]:
+                continue  # prose such as "we are done (almost)" must not end the run
             actions.append(Action(cname, cargs, None, m.group(0)))
         except (ValueError, TypeError):
             # Prose like "I will click (the blue one)" also matches; only keep
