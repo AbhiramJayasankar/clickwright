@@ -9,6 +9,7 @@ import time
 
 from .driver import Driver, Observation
 from .geometry import Rect, Frame, fit_size
+from .repeats import tile_hashes
 from . import png as pngmod
 
 SCREEN_W, SCREEN_H = 1920, 1200
@@ -466,8 +467,167 @@ class MenuScene(Scene):
         return ok, {"exported": self.exported, "fname": self.fname}
 
 
+class PaintScene(Scene):
+    """Draw and save. Nothing says "finished", so a model that wants a better line can go on for ever."""
+    title = "Untitled - Paint"
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        r = self.rng
+        self.canvas = Rect(r.randint(120, 300), 220, 1400, 820)
+        self.fname = f"drawing-{r.randint(100, 999)}.png"
+        self.save_button = Widget("button", self.canvas.left, 140, 120, 48, "Save")
+        self.widgets = [self.save_button]
+        self.strokes = []
+        self.saved = None           # the strokes in the file
+        self.saves = 0
+        self.drawn_after_save = 0
+        self.task = ("Draw one straight line on the white canvas by dragging the mouse, save the picture (Save button "
+                     "or ctrl+s), then answer with the file name shown in the title bar.")
+
+    def _update_title(self):
+        dirty = "*" if self.saved != self.strokes else ""
+        self.title = f"{dirty}{self.fname if self.saves else 'Untitled'} - Paint"
+
+    def _save(self):
+        self.saves += 1
+        self.saved = list(self.strokes)
+        self._update_title()
+
+    def on_drag(self, x1, y1, x2, y2):
+        self.events.append(("drag", x1, y1, x2, y2))
+        if self.canvas.contains(x1, y1) and self.canvas.contains(x2, y2) and max(abs(x2 - x1), abs(y2 - y1)) >= 10:
+            self.strokes.append((x1, y1, x2, y2))
+            self.drawn_after_save += bool(self.saves)
+            self._update_title()
+
+    def on_key(self, keys):
+        k = keys.lower().replace(" ", "")
+        if k == "ctrl+s":
+            self._save()
+        elif k == "ctrl+z" and self.strokes:
+            self.strokes.pop()
+            self._update_title()
+
+    def activate(self, w):
+        if w is self.save_button:
+            self._save()
+
+    def draw(self, c):
+        c.rect(0, 0, SCREEN_W, 52, fill=(230, 230, 230))
+        c.text(16, 14, self.title, 20, INK)
+        super().draw(c)
+        r = self.canvas
+        c.rect(r.left, r.top, r.width, r.height, fill=(255, 255, 255), outline=BORDER)
+        for x1, y1, x2, y2 in self.strokes:
+            c.line(x1, y1, x2, y2, INK, 6)
+
+    def check(self, answer):
+        ok = bool(self.saved) and self.fname in (answer or "")
+        return ok, {"saves": self.saves, "strokes": len(self.strokes), "drawn_after_save": self.drawn_after_save,
+                    "fname": self.fname}
+
+
+class ApplyScene(Scene):
+    """Once the setting is applied, pressing Apply again changes nothing on the screen."""
+    title = "Display settings"
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        r = self.rng
+        self.code = str(r.randint(1000, 9999))
+        self.win = Rect(r.randint(200, 900), r.randint(150, 450), 680, 380)
+        x, y = self.win.left + 40, self.win.top + 100
+        self.night = Widget("checkbox", x, y, 300, 26, "Night light", checked=False)
+        self.apply = Widget("button", x + 460, y + 200, 130, 48, "Apply", primary=True)
+        self.status = Widget("label", x, y + 90, 560, 30, "", size=19)
+        self.status.visible = False
+        self.widgets = [self.night, self.apply, self.status]
+        self.applied = False
+        self.applies = 0
+        self.task = ("Turn on 'Night light' and press Apply, then answer with the profile number that is shown when "
+                     "the setting is saved.")
+
+    def activate(self, w):
+        if w is self.apply:
+            self.applies += 1
+            self.applied = self.night.state["checked"]
+            self.status.visible = True
+            self.status.label = f"Saved to profile {self.code}." if self.applied else "Nothing to save."
+
+    def draw(self, c):
+        self.draw_window(c, self.win, "Display settings")
+        super().draw(c)
+
+    def check(self, answer):
+        ok = self.applied and self.night.state["checked"] and self.code in (answer or "")
+        return ok, {"applied": self.applied, "applies": self.applies, "code": self.code}
+
+
+class ShapesScene(Scene):
+    """The same drag eight times, each in its own box: repeating is the task here."""
+    title = "Worksheet"
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        self.boxes = [Rect(260 + (i % 4) * 360, 300 + (i // 4) * 340, 300, 260) for i in range(8)]
+        self.lines = {}
+        self.task = ("Draw one straight line inside each of the 8 numbered boxes by dragging the mouse, at least half "
+                     "as wide as the box, then answer 'done'.")
+
+    def on_drag(self, x1, y1, x2, y2):
+        self.events.append(("drag", x1, y1, x2, y2))
+        for i, b in enumerate(self.boxes):
+            if b.contains(x1, y1) and b.contains(x2, y2) and abs(x2 - x1) >= b.width / 2:
+                self.lines.setdefault(i, []).append((x1, y1, x2, y2))
+
+    def draw(self, c):
+        c.text(260, 200, "Draw a line in every box", 26, INK, bold=True)
+        for i, b in enumerate(self.boxes):
+            c.rect(b.left, b.top, b.width, b.height, fill=(255, 255, 255), outline=BORDER)
+            c.text(b.left + 10, b.top + 8, str(i + 1), 20, MUTED)
+            for x1, y1, x2, y2 in self.lines.get(i, []):
+                c.line(x1, y1, x2, y2, ACCENT, 5)
+
+    def widgets_for_hints(self):
+        return [Widget("box", b.left, b.top, b.width, b.height, f"Box {i + 1}") for i, b in enumerate(self.boxes)]
+
+    def check(self, answer):
+        return len(self.lines) == 8 and bool(answer), {"boxes": len(self.lines),
+                                                       "lines": sum(len(v) for v in self.lines.values())}
+
+
+class StepperScene(Scene):
+    """One button pressed many times, and each press counts."""
+    title = "Print"
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        self.target = self.rng.randint(11, 16)
+        self.value = 1
+        self.minus = Widget("button", 860, 560, 64, 64, "-")
+        self.plus = Widget("button", 1040, 560, 64, 64, "+")
+        self.widgets = [self.minus, self.plus]
+        self.task = f"Set the number of copies to {self.target} with the + button, then answer with the number shown."
+
+    def activate(self, w):
+        self.value = max(1, self.value + (1 if w is self.plus else -1))
+
+    def draw(self, c):
+        self.draw_window(c, Rect(640, 420, 640, 320), "Print")
+        c.text(690, 576, "Copies", 22, INK, bold=True)
+        tw, _ = c.text_size(str(self.value), 26)
+        c.text(982 - tw // 2, 576, str(self.value), 26, INK)
+        super().draw(c)
+
+    def check(self, answer):
+        return self.value == self.target and str(self.value) in (answer or ""), {"target": self.target,
+                                                                                 "value": self.value}
+
+
 SCENES = {"form": FormScene, "targets": TargetsScene, "scroll": ScrollScene, "slider": SliderScene,
-          "menu": MenuScene}
+          "menu": MenuScene, "paint": PaintScene, "apply": ApplyScene, "shapes": ShapesScene,
+          "stepper": StepperScene}
 
 
 class SimDriver(Driver):
@@ -509,7 +669,7 @@ class SimDriver(Driver):
                                  "enabled": True, "password": False})
         return Observation(pngmod.encode_bgra(bgra, w, h), Frame(Rect(0, 0, SCREEN_W, SCREEN_H), w, h),
                            self._cursor, {"title": self.scene.title, "process": "simulator.exe"}, elements,
-                           self.target, capture_ms=(time.time() - t0) * 1000)
+                           self.target, tiles=tile_hashes(bgra, w, h), capture_ms=(time.time() - t0) * 1000)
 
     def zoom(self, region, max_long_edge):
         c = self._render()

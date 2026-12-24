@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 
 from .geometry import Frame, Rect, fit_size
+from .repeats import tile_hashes
 
 
 @dataclass
@@ -24,6 +25,7 @@ class Observation:
     redacted: int = 0                    # number of blacked-out areas
     note: str = ""                       # extra text for the model about this observation
     foreground_private: bool = False     # keep its title out of the text for the model
+    tiles: list | None = None            # repeats.tile_hashes of the picture, to notice what changed
 
 
 class Driver:
@@ -136,7 +138,8 @@ class WindowsDriver(Driver):
         if elements and self.protect:
             elements = [e for e in elements if not self._in_redacted(e["rect"])]
         return Observation(png, cap.frame, cursor, fg.to_dict() if fg else None, elements, self.target,
-                           redacted=n_redacted, capture_ms=(time.time() - t0) * 1000)
+                           redacted=n_redacted, tiles=tile_hashes(cap.bgra, cap.frame.image_w, cap.frame.image_h),
+                           capture_ms=(time.time() - t0) * 1000)
 
     def redaction_rects(self):
         if not self.protect:

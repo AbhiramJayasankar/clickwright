@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.2 — 2026-12-24
+
+### Added
+- Repeat watch: a run that goes round in circles gets a goal check. It takes three replies that repeat
+  recent actions while the screen stays the same, three rounds of the same actions (draw, save, draw,
+  save) or six drags after saving a drawing. The model is told what it repeated, shown the task again
+  and asked to answer if it is done. Checks come less and less often while it carries on.
+- After six repeats with no visible effect the same action is refused. Five refused replies end the run as
+  `stuck`. Actions that change the screen are never refused, and neither is polling with `wait`.
+- `repeat_limit` in a profile sets how many repeats it takes (default 3, 0 turns it off).
+- Simulator scenes: `paint` and `apply` reproduce work that is finished but goes on. `shapes` and
+  `stepper` need repeating, to check that it isn't mistaken for a loop. `eval --which sim` runs all nine.
+- Run logs say when the goal was checked (`goal_check` in `steps.jsonl`, `goal_checks` in `summary.json`).
+
+### Changed
+- The system prompt asks the model to answer as soon as the screenshot shows the finished task. In runs of
+  10 steps or more, it is also told when three replies are left and when one is.
+
 ## 0.1.1 — 2026-12-24
 
 ### Fixed
