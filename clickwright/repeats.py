@@ -149,7 +149,7 @@ class RepeatWatch:
                     "and nothing changed on the screen")
         done = [a for a in self._acts if a["name"] not in LOOKS]
         for period in range(1, MAX_PERIOD + 1):
-            rounds = self.limit * (2 if period == 1 else 1)
+            rounds = max(2, self.limit) * (2 if period == 1 else 1)     # once is never a round
             part = done[-period * rounds:]
             if len(part) < period * rounds:
                 break

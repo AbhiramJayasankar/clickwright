@@ -289,6 +289,14 @@ class Loop(unittest.TestCase):
         res, model, _ = self.go(STILL, [[click(100, 100)]], dry_run=True)
         self.assertEqual((res.status, model.goal_checks()), ("max_steps", 0))
 
+    def test_lowest_limit(self):
+        work = [[click(100, 100)], [("key", {"keys": "down"})], [click(500, 500)], [("type", {"text": "x"})]]
+        done = [[("answer", {"text": "ok"})]]
+        res, model, _ = self.go(MOVING, done, work, prof=profile(repeat_limit=1))
+        self.assertEqual((res.status, model.goal_checks()), ("done", 0))
+        res, _, d = self.go(STILL, [[click(100, 100)]], prof=profile(repeat_limit=1))
+        self.assertEqual((res.status, len(d.inputs)), ("stuck", 3))
+
     def test_steps_left(self):
         res, model, _ = self.go(MOVING, [[click(100, 100)]], max_steps=12)
         notes = [i + 1 for i, m in enumerate(model.sent) if "replies are left" in latest(m)]
