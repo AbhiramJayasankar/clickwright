@@ -24,6 +24,8 @@ def system_prompt(convention, image_w, image_h, output_mode, platform_name=None,
         "unless the task explicitly asks for it.",
         "- When the task is done, call answer with the result (or what you found). If it cannot be done, call "
         "answer with success=false and say why.",
+        "- After each step, compare the screenshot with the task. Once it shows everything the task asks for, call "
+        "answer straight away; do not redo, improve or check finished work again.",
     ]
     if output_mode == "json_text":
         lines += ["", JSON_FORMAT_HELP]

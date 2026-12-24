@@ -7,6 +7,7 @@ from . import actions as A
 from .geometry import Rect, model_to_image
 from .llm import ChatClient, ModelError, image_part
 from .prompt import system_prompt, observation_text
+from .repeats import MAX_REFUSALS, REFUSED, RepeatWatch
 from .runlog import RunLog
 from .safety import Safety, StopRun
 
@@ -23,6 +24,7 @@ class RunResult:
     totals: dict = field(default_factory=dict)
     run_dir: str = ""
     duration_s: float = 0.0
+    goal_checks: int = 0        # times the model was asked to check its goal
 
 
 class Agent:
@@ -47,6 +49,7 @@ class Agent:
         self._image_parts = []   # every image part sent, oldest first (mutated in place on eviction)
         self._evicted = 0
         self.messages = []
+        self.repeats = RepeatWatch(0)   # run() sets it up; off until then
 
     # --- helpers -----------------------------------------------------------
     def _say(self, text):
@@ -166,6 +169,9 @@ class Agent:
             if err:
                 rec.update(ok=False, text=err)
                 return rec
+            if self.repeats.refuses(rec):
+                rec.update(ok=False, refused_repeat=True, text=REFUSED.format(n=self.repeats.idle))
+                return rec
             desc = _describe(act, rec, target)
             if not s.ask(desc):
                 rec.update(ok=False, text="refused by the user at the confirmation prompt")
@@ -215,8 +221,12 @@ class Agent:
         t_start = time.time()
         result = RunResult("error")
         step = 0
+        # A dry run changes nothing on purpose, so repeats say nothing about the model there.
+        self.repeats = RepeatWatch(0 if self.dry_run else p.repeat_limit)
+        goal_check = ""
         try:
             obs = self._observe()
+            self.repeats.start(obs)
             f = obs.frame
             sys_text = system_prompt(self.convention, f.image_w, f.image_h, p.output, self.platform_name,
                                      self.extra_instructions)
@@ -285,6 +295,8 @@ class Agent:
                           "capture_ms": round(obs.capture_ms), "content": comp.content, "reasoning": comp.reasoning,
                           "tool_calls": comp.tool_calls, "finish_reason": comp.finish_reason, "usage": comp.usage,
                           "cost_usd": comp.cost, "latency_s": round(comp.latency, 2), "attempts": comp.attempts}
+                if goal_check:   # what the model was told before this reply
+                    record["goal_check"] = goal_check
 
                 if not acts:
                     empty_replies += 1
@@ -352,6 +364,11 @@ class Agent:
                     ok = finished.get("success", True)
                     result = RunResult("done" if ok else "failed", answer=finished.get("answer", ""), success=ok)
                     break
+                if any(r.get("refused_repeat") for r in results):
+                    self.repeats.refusals += 1
+                    if self.repeats.refusals >= MAX_REFUSALS:
+                        result = RunResult("stuck", reason="kept repeating an action that changes nothing on the screen")
+                        break
                 if failing_replies >= 5:
                     result = RunResult("stuck", reason="five replies in a row where every action failed")
                     break
@@ -361,8 +378,13 @@ class Agent:
                 obs = self._observe()
                 log.image(f"step_{step + 1:03d}.png", obs.png)
                 content = []
+                goal_check = self.repeats.after(results, obs, task)
+                if goal_check:
+                    self._say("  goal check: the model is repeating itself")
                 text = observation_text(obs, self.convention, step + 1, self.max_steps,
-                                        note=" ".join(x for x in (result_note, obs.note) if x))
+                                        note=" ".join(x for x in (result_note, obs.note, goal_check,
+                                                                  _steps_left(self.max_steps - step, self.max_steps))
+                                                      if x))
                 content.append({"type": "text", "text": text})
                 for png, rec in zooms:
                     content.append({"type": "text", "text": f"Zoomed view ({rec['text'].split(' follows')[0]}):"})
@@ -381,16 +403,28 @@ class Agent:
         finally:
             result.steps = step if step <= self.max_steps else self.max_steps
             result.totals = dict(self.client.total)
+            result.goal_checks = self.repeats.checks
             result.duration_s = round(time.time() - t_start, 2)
             result.run_dir = str(log.dir) if self.log_enabled else ""
             log.finish({"status": result.status, "answer": result.answer, "success": result.success,
-                        "reason": result.reason, "steps": result.steps, "totals": result.totals})
+                        "reason": result.reason, "steps": result.steps, "totals": result.totals,
+                        "goal_checks": result.goal_checks})
         self._say(f"[clickwright] {result.status}" + (f": {result.answer}" if result.answer else "")
                   + (f" ({result.reason})" if result.reason else "")
                   + f" | {result.steps} steps, {result.duration_s}s, "
                   + f"{result.totals.get('prompt_tokens', 0)}+{result.totals.get('completion_tokens', 0)} tokens"
                   + (f", ${result.totals.get('cost_usd', 0):.4f}" if result.totals.get('cost_usd') else ""))
         return result
+
+
+def _steps_left(left, max_steps):
+    """A reminder near the end of a run, so finished work is reported instead of running into the limit."""
+    if max_steps < 10 or left not in (1, 3):
+        return ""
+    if left == 1:
+        return "This is your last reply: call answer now, with success=false if the task is not done."
+    return ("Only 3 replies are left. If the task is done, call answer now. If not, do the most important thing "
+            "that is missing, and use the last reply for answer.")
 
 
 def _describe(act, rec, target):

@@ -63,6 +63,9 @@ class Profile:
     # answer_tool: the run ends when the model calls `answer`.
     # no_tool_call: a reply without any action is taken as the final answer.
     end_mode: str = "answer_tool"
+    # Repeats without a visible effect before the model is asked to check its goal; the
+    # same action is refused after twice as many. 0 = off.
+    repeat_limit: int = 3
     element_hints: bool = False
     max_elements: int = 120
     # USD per 1M tokens; None = look the price up from the provider's /models.
@@ -117,6 +120,8 @@ def load_profile(name_or_path):
                           ("end_mode", ("answer_tool", "no_tool_call"))):
         if getattr(prof, attr) not in allowed:
             raise ValueError(f"{p.name}: {attr} must be one of {allowed}")
+    if type(prof.repeat_limit) is not int or prof.repeat_limit < 0:
+        raise ValueError(f"{p.name}: repeat_limit must be 0 or a positive whole number")
     return prof
 
 

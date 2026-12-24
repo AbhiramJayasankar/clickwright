@@ -51,7 +51,7 @@ corner** of the main screen, or with Ctrl+C.
 | `models [--filter x]` | no | the provider's models with prices |
 | `capabilities -p P` | no | does the endpoint accept images, tool calls, JSON in the reply? |
 | `calibrate -p P` | no | coordinate convention and aiming accuracy on drawn test images |
-| `sim -p P --scene S` | no | offline simulator: `form`, `targets`, `scroll`, `slider`, `menu` |
+| `sim -p P --scene S` | no | offline simulator: `form`, `targets`, `scroll`, `slider`, `menu`, `paint`, `apply`, `shapes`, `stepper` |
 | `eval -p P --which sim` | no | every simulator scene, each with a pass/fail check |
 | `driver-test` | **yes** | click-accuracy self-test: capture → coordinate mapping → input |
 | `run -p P "task"` | **yes** | do a task |
@@ -100,8 +100,8 @@ max_tokens = 6000
 ```
 
 `profiles/_template.toml` documents every setting, including
-`carry_reasoning`, `end_mode`, `temperature`, `extra_body`, prices and
-`element_hints`.
+`carry_reasoning`, `end_mode`, `temperature`, `extra_body`, prices,
+`repeat_limit` and `element_hints`.
 
 ## Coordinates are measured, not assumed
 
@@ -137,6 +137,10 @@ Measured 2026-11-19 on Token Harbor's free routes.
 | scroll | 5 | find a row in a 60-row list with the wheel |
 | slider | 2 | drag a slider to a value |
 | menu | 7 | menu → dialog → radio button → confirmation |
+
+Four newer scenes haven't been run with a real model yet: `paint` and `apply`
+tempt a model to go on after the work is done, `shapes` and `stepper` need
+real repetition. The offline tests run them with a scripted model.
 
 **Desktop** (`eval --which desktop`, same model, real Windows 11 desktop with
 `--protect-existing` and the browser, chat apps and terminal denied): 5/5 checks
@@ -179,6 +183,15 @@ screenshot ─► redact private windows ─► model ─► tool calls (or JSON
 - Old screenshots are evicted in batches (`[screenshot evicted]`), so the
   prompt prefix stays stable and providers' prompt caches keep hitting.
   Half the input tokens in the simulator runs were cache hits.
+- Models sometimes finish the work and don't stop, as in the Paint run above.
+  `repeats.py` compares screenshots in 16 px tiles, ignoring the pointer, and
+  looks for actions repeated without effect, for rounds of the same actions and
+  for drag after drag once a drawing was saved.
+  Then the model gets a **goal check**: what it repeated, the task again, and
+  "answer if it's done". Only a repeat with no visible effect is ever refused
+  (after 6), so scrolling a long list or drawing many shapes isn't cut short.
+  Polling something slow is fine with `wait` in between.
+  `repeat_limit = 0` in a profile turns it off.
 - Replies are parsed tolerantly: OpenAI tool calls, Anthropic-style
   `computer` actions, JSON in text, or `click(x=…, y=…)`, with aliases such as
   `left_click` and `coordinate: [x, y]` folded into one action set.
@@ -194,6 +207,7 @@ clickwright/
   llm.py        OpenAI-compatible client: retries, usage, cost from /models
   prompt.py     system prompt and per-step observation text
   agent.py      the loop
+  repeats.py    notices a run going round in circles and asks for a goal check
   safety.py     kill switch, app rules, protected windows, password check
   driver.py     Driver interface + WindowsDriver (with redaction)
   sim.py        offline simulator scenes that check themselves
@@ -212,6 +226,8 @@ tests/          offline tests: python -m unittest discover -s tests (CI runs the
   the driver isn't yet.
 - Input can't reach windows running as administrator, or UAC's secure
   desktop, from a normal process.
+- The goal check is only advice while the screen keeps changing. A model that
+  ignores it and draws ever new lines still runs to the step limit.
 - `--window` captures the screen area of that window, so anything on top of it
   is visible too (unless it's a protected window, which is blacked out).
 - Windows 11 Notepad autocorrects odd capitalisation ("MiXeD" → "Mixed"). That

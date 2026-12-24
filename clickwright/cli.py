@@ -248,7 +248,8 @@ def build_parser():
     sp = sub.add_parser("sim")
     prof(sp)
     runopts(sp)
-    sp.add_argument("--scene", default="form", choices=["form", "targets", "scroll", "slider", "menu"])
+    sp.add_argument("--scene", default="form", choices=["form", "targets", "scroll", "slider", "menu", "paint", "apply",
+                                                           "shapes", "stepper"])
     sp.add_argument("--seed", type=int, default=0)
     sp.add_argument("--task", help="override the scene's task text")
     sp.set_defaults(fn=cmd_sim)
