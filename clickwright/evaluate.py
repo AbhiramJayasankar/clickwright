@@ -105,15 +105,33 @@ def _check_answer_cmd(c, answer, work):
     return bool(truth) and truth.lower() in answer.lower(), f"truth {truth!r}, answer {answer[:80]!r}"
 
 
+def shown(hwnd):
+    """[(name, (left, top, right, bottom))] of what a window shows, from UI Automation. Only checks and
+    the scripted routes read this: the agent works from pixels."""
+    import comtypes.client
+    comtypes.client.GetModule("UIAutomationCore.dll")
+    from comtypes.gen import UIAutomationClient as U
+    auto = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
+    out = []
+    try:
+        found = auto.ElementFromHandle(hwnd).FindAll(U.TreeScope_Descendants, auto.ControlViewCondition)
+        for i in range(found.Length):
+            e = found.GetElement(i)
+            r = e.CurrentBoundingRectangle
+            if e.CurrentName and not e.CurrentIsOffscreen:
+                out.append((e.CurrentName.strip(), (r.left, r.top, r.right, r.bottom)))
+    except comtypes.COMError:
+        pass        # the window closed or changed while it was read
+    return out
+
+
 def _check_window(c, answer, work):
     """A window with this title shows this text, as UI Automation reads it."""
-    from .win import screen, uia, windows
-    if not uia.available():
-        return False, f"needs UI Automation (pip install -e .[uia]): {uia.error()}"
-    seen = []
-    for w in windows.list_windows():
-        if re.search(c["title"], w.title):
-            seen += [e["name"] for e in uia.elements(w.hwnd, screen.virtual_screen(), 1000)]
+    from .win import windows
+    try:
+        seen = [name for w in windows.list_windows() if re.search(c["title"], w.title) for name, _ in shown(w.hwnd)]
+    except ImportError as e:
+        return False, f"needs UI Automation, pip install -e .[uia]: {e}"
     ok = any(re.search(c["pattern"], name) for name in seen)
     return ok, f"window {c['title']!r} " + ("shows it" if ok else "doesn't show it" if seen else "not found")
 
@@ -155,8 +173,9 @@ def _run(agent, prompt):
 
 
 def run_eval(profile, which="sim", only=None, repeats=1, max_steps=None, seed=0, budget_usd=None,
-             safety_factory=None, driver_target="monitor:0", verbose=True, element_hints=None, on_start=None):
-    """on_start(name, driver, work) is called before each task; the scripted routes in tests/ use it."""
+             safety_factory=None, driver_target="monitor:0", verbose=True, on_start=None, **agent_options):
+    """on_start(name, driver, work) is called before each task; the scripted routes in tests/ use it.
+    Other settings go to the Agent."""
     jobs = []
     if which in ("sim", "all"):
         jobs += [("sim", name, None) for name in SCENES]
@@ -169,7 +188,7 @@ def run_eval(profile, which="sim", only=None, repeats=1, max_steps=None, seed=0,
 
     out_dir = RUNS_DIR / f"eval-{datetime.now():%Y%m%d-%H%M%S}-{profile.name}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    options = {"budget_usd": budget_usd, "runs_dir": out_dir, "verbose": verbose, "element_hints": element_hints}
+    options = {"budget_usd": budget_usd, "runs_dir": out_dir, "verbose": verbose, **agent_options}
     rows = []
     for rep in range(repeats):
         for kind, name, task in jobs:

@@ -36,3 +36,33 @@ jobs:
       # so no model is ever called.
       - name: Offline tests
         run: python -m unittest discover -s tests -v
+
+  # Real Notepad, Paint, Calculator, Explorer and Settings on GitHub's own desktop, driven by the
+  # scripted routes in tests/routes.py: no model and no key. Pinned, because the apps differ by Windows version.
+  real-apps:
+    name: real apps, scripted
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install
+        run: python -m pip install -e .[uia]
+      - name: Clicks land where they should
+        run: clickwright driver-test
+      - name: Every benchmark task, scripted
+        run: python -X utf8 -u tests/routes.py all
+      - name: Summary
+        if: always()
+        shell: bash
+        run: cat runs/eval-*/results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a   # v7.0.1
+        if: always()
+        with:
+          name: scripted-runs
+          path: runs/eval-*/
+          retention-days: 14

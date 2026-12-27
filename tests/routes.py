@@ -9,9 +9,9 @@ width x height / 750, and cached is the part that starts exactly like the reques
 enough to compare how much two versions send.
 
 A route is a generator of steps in *screen* pixels: ("click", x, y), ("drag", x1, y1, x2, y2),
-("scroll", x, y, direction, notches), ("type", text), ("key", keys), ("wait", seconds), ("look",)
-and ("answer", text), or a list of them to send in one reply. `as_call` is the only place that knows
-Clickwright's tools: when those change, change it there.
+("scroll", x, y, notches down), ("type", text), ("key", keys), ("wait", seconds) and ("answer", text),
+or a list of them to send in one reply. `as_calls` is the only place that knows Clickwright's tools:
+when those change, change it there. It speaks the ones of 0.1 and 0.2, to compare the two.
 """
 import base64
 import json
@@ -30,29 +30,37 @@ from clickwright.evaluate import run_eval               # noqa: E402
 from clickwright.geometry import Rect                     # noqa: E402
 
 
-def as_call(step, xy):
-    """One step as (tool name, arguments). xy turns screen pixels into the model's coordinates."""
-    kind, *a = step
-    if kind == "click":
-        x, y = xy(a[0], a[1])
-        return "click", {"x": x, "y": y}
-    if kind == "drag":
-        (x1, y1), (x2, y2) = xy(a[0], a[1]), xy(a[2], a[3])
-        return "drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
-    if kind == "scroll":
-        x, y = xy(a[0], a[1])
-        return "scroll", {"x": x, "y": y, "direction": a[2], "amount": a[3]}
-    if kind == "type":
-        return "type", {"text": a[0]}
-    if kind == "key":
-        return "key", {"keys": a[0]}
-    if kind == "wait":
-        return "wait", {"seconds": a[0]}
-    if kind == "look":
-        return "screenshot", {}
-    if kind == "answer":
-        return "answer", {"text": a[0]}
-    raise ValueError(f"unknown step {step!r}")
+def as_calls(steps, xy, tools):
+    """Steps as [(tool name, arguments)]. xy turns screen pixels into the model's coordinates."""
+    out = []
+    for kind, *a in steps:
+        if kind == "click":
+            args = dict(zip(("x", "y"), xy(*a)))
+        elif kind == "drag":
+            args = dict(zip(("x", "y", "x2", "y2"), (*xy(*a[:2]), *xy(*a[2:]))))
+        elif kind == "scroll":      # notches down, or up if negative
+            args = {**dict(zip(("x", "y"), xy(*a[:2]))), "n": a[2]}
+        elif kind in ("type", "key", "answer"):
+            args = {"text": a[0]}
+        elif kind == "wait":
+            args = {"n": a[0]}
+        else:
+            raise ValueError(f"unknown step {kind!r}")
+        out.append((kind, args))
+    if "act" in tools:              # 0.2: act (a list of actions) and finish
+        acts = [{"action": kind, **args} for kind, args in out if kind != "answer"]
+        return [("act", {"actions": acts})] * bool(acts) + [("finish", {"answer": a["text"]}) for k, a in out if k == "answer"]
+    for kind, args in out:          # 0.1: one tool for each kind of action
+        if kind == "drag":
+            args.update(x1=args.pop("x"), y1=args.pop("y"))
+        elif kind == "scroll":
+            n = args.pop("n")
+            args.update(direction="down" if n > 0 else "up", amount=abs(n))
+        elif kind == "key":
+            args["keys"] = args.pop("text")
+        elif kind == "wait":
+            args["seconds"] = args.pop("n")
+    return out
 
 
 # --- the server that plays the model -------------------------------------------
@@ -122,11 +130,12 @@ class RouteModel:
         used, cached = self._count(body)
         try:
             steps = next(self.steps)
-            calls = [as_call(s, self._xy) for s in (steps if isinstance(steps, list) else [steps])]
+            steps = steps if isinstance(steps, list) else [steps]
         except StopIteration:
-            calls = [as_call(("answer", "the route ended without an answer"), None)]
+            steps = [("answer", "the route ended without an answer")]
         except Exception as e:      # a failed look-up on the desktop, for example
-            calls = [as_call(("answer", f"the route failed: {type(e).__name__}: {e}"), None)]
+            steps = [("answer", f"the route failed: {type(e).__name__}: {e}")]
+        calls = as_calls(steps, self._xy, {t["function"]["name"] for t in body.get("tools") or []})
         calls = [{"id": f"call{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
                  for i, (n, a) in enumerate(calls)]
         return {"choices": [{"message": {"content": "", "tool_calls": calls}, "finish_reason": "tool_calls"}],
@@ -156,7 +165,7 @@ def targets(s):
 def scroll(s):
     x, y = s.box.left + 100, s.box.top + 300
     while not any(name == f"Item {s.want}" and ry + 60 <= s.box.bottom for _, name, _, ry in s._rows()):
-        yield ("scroll", x, y, "down", 3)
+        yield ("scroll", x, y, 3)
     row = next(ry for _, name, _, ry in s._rows() if name == f"Item {s.want}")
     yield ("click", x, row + 30)
     yield ("answer", str(s.items[s.want - 1][1]))
@@ -264,9 +273,7 @@ class Desk:
         return self._wait(f"no focused window {title!r}", look)
 
     def names(self, title):
-        from clickwright.win import uia
-        w = self.window(title)
-        return [(e["name"], e["rect"]) for e in uia.elements(w.hwnd, self.driver.region(), 1000)]
+        return shown(self.window(title).hwnd)
 
     def find(self, title, name):
         """Centre of the element whose whole name matches, in the focused window with this title."""
@@ -337,9 +344,14 @@ def multiply(d):
 
 def settings_version(d):
     yield from _run(d, "ms-settings:about")
-    version = d._wait("no version", lambda: next(
-        (m.group() for n, _ in d.names("^Settings$") if (m := re.search(r"\b\d\dH\d\b", n))), None))
-    yield ("answer", version)
+    d.find("^Settings$", "Device specifications")
+    r = d.window("^Settings$").rect
+    for _ in range(10):         # the version is below the fold
+        found = [m.group() for n, _ in d.names("^Settings$") if (m := re.search(r"\b\d\dH\d\b", n))]
+        if found:
+            break
+        yield ("scroll", r.right - 200, r.bottom - 150, 5)
+    yield ("answer", found[0] if found else "not found")
 
 
 def paint_line(d):
