@@ -26,7 +26,7 @@ sys.coinit_flags = 0    # COM for any thread: the server's thread reads UI Autom
 
 from clickwright import png                               # noqa: E402
 from clickwright.config import Profile                    # noqa: E402
-from clickwright.evaluate import run_eval               # noqa: E402
+from clickwright.evaluate import run_eval, shown      # noqa: E402
 from clickwright.geometry import Rect                     # noqa: E402
 
 
@@ -65,7 +65,7 @@ def as_calls(steps, xy, tools):
 
 # --- the server that plays the model -------------------------------------------
 class RouteModel:
-    def __init__(self):
+    def __init__(self, name):
         self.steps, self.region, self.size, self.last = iter(()), None, None, []
         model = self
 
@@ -87,7 +87,7 @@ class RouteModel:
                 pass
         self.server = HTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.profile = Profile(name="route", model="scripted route, tokens estimated", coords="pixels", api_key="none",
+        self.profile = Profile(name=name, model="scripted, tokens estimated", coords="pixels", api_key="none",
                                api_base=f"http://127.0.0.1:{self.server.server_port}/v1", price_in=0, price_out=0)
 
     def close(self):
@@ -354,23 +354,24 @@ def settings_version(d):
     yield ("answer", found[0] if found else "not found")
 
 
-def paint_line(d):
+def paint_line(d, draw=True):
     yield from _run(d, "mspaint")
-    left, top, right, bottom = (lambda r: (r.left, r.top, r.right, r.bottom))(d.window("Paint$").rect)
-    y = (top + bottom) // 2 + 60
-    yield ("drag", left + 60, y, left + 360, y + 40)
+    r = d.window("Paint$").rect
+    if draw:
+        x, y = r.left + 60, r.top + r.height // 2 + 60
+        yield ("drag", x, y, x + 300, y + 40)
     yield from _save_as(d, "drawing.png")
     d.file("drawing.png")
     yield ("answer", "drawn")
 
 
-def replace_file(d):
+def replace_file(d, reply="alt+y"):
     d.window("Notepad")
     yield ("type", "version 2")
     yield from _save_as(d, "plan.txt")
     d.window("^Confirm Save As$")
-    yield ("key", "alt+y")
-    d.window("plan")
+    yield ("key", reply)
+    yield ("wait", 1)
     yield ("answer", "replaced")
 
 
@@ -422,19 +423,22 @@ DESKTOP = {"notepad-type-save": type_save, "notepad-edit-replace": edit_replace,
            "calculator-multiply": multiply, "settings-windows-version": settings_version, "paint-draw-line": paint_line,
            "notepad-replace-file": replace_file, "notepad-last-error": last_error, "notepad-add-up": add_up,
            "explorer-tidy": tidy}
+# Ways that look right in the real apps and must fail: an empty picture, and Enter on "replace it?".
+DESKTOP_WRONG = {"paint-draw-line": lambda d: paint_line(d, draw=False),
+                 "notepad-replace-file": lambda d: replace_file(d, "enter")}
 
 
 # --- running ---------------------------------------------------------------------
-def run(which, only=None, routes=None, **kw):
+def run(which, only=None, routes=None, name="route", **kw):
     """run_eval with the scripted routes. routes: {task: other route}, to try a wrong way."""
-    model = RouteModel()
+    model = RouteModel(name)
 
-    def on_start(name, driver, work):
+    def on_start(task, driver, work):
         if work is None:
             from clickwright.sim import SCREEN_H, SCREEN_W
-            model.start((routes or SIM)[name](driver.scene), Rect(0, 0, SCREEN_W, SCREEN_H))
+            model.start((routes or SIM)[task](driver.scene), Rect(0, 0, SCREEN_W, SCREEN_H))
         else:
-            model.start(DESKTOP[name](Desk(driver, work)), driver.region())
+            model.start((routes or DESKTOP)[task](Desk(driver, work)), driver.region())
     try:
         return run_eval(model.profile, which, only, on_start=on_start, **kw)
     finally:
@@ -450,7 +454,11 @@ def main(which="all", *only):
     out, rows, summary = run(which, only or None, safety_factory=safety)
     print((out / "results.md").read_text(encoding="utf-8"))
     print(f"results: {out}")
-    return 0 if summary["passed"] == len(rows) else 1
+    ok = summary["passed"] == len(rows)
+    if which != "sim" and not only:
+        print("\nWrong ways, which must fail:")
+        ok = not run("desktop", list(DESKTOP_WRONG), DESKTOP_WRONG, "wrong", safety_factory=safety)[2]["passed"] and ok
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

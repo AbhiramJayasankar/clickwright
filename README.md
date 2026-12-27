@@ -121,6 +121,8 @@ Measured 2026-11-19 on Token Harbor's free routes.
 
 ## Results
 
+How the tasks are judged, how to compare two versions and what runs on GitHub's machines: [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
 **Driver test** (no model). Windows 11, 2880×1800 at 150% scaling, per-monitor DPI aware:
 
 | screenshot size | clicks registered | input error | target found within |
@@ -213,6 +215,7 @@ clickwright/
   sim.py        offline simulator scenes that check themselves
   calibrate.py  capability probe + coordinate calibration
   evaluate.py   simulator and desktop evals
+  compare.py    two eval results side by side: which differences are larger than the noise
   drivertest.py real-screen click-accuracy test
   runlog.py, viewer.py
 profiles/       model profiles + calibration results
