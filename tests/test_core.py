@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from clickwright import actions as A
 from clickwright import png
-from clickwright.geometry import Frame, Rect, model_to_image, image_to_model, fit_size
+from clickwright.geometry import Frame, Rect, model_to_image, fit_size
 from clickwright.config import Profile
 from clickwright.safety import Safety, StopRun
 
@@ -38,11 +38,6 @@ class Geometry(unittest.TestCase):
         self.assertEqual(model_to_image(500, 500, "norm1000", 1280, 800), (640.0, 400.0))
         self.assertEqual(model_to_image(0.5, 0.25, "norm1", 1280, 800), (640.0, 200.0))
         self.assertEqual(model_to_image(999, 999, "norm999", 1280, 800), (1279.0, 799.0))
-        for conv in ("pixels", "norm1000", "norm999", "norm1"):
-            mx, my = image_to_model(320, 200, conv, 1280, 800)
-            ix, iy = model_to_image(mx, my, conv, 1280, 800)
-            self.assertAlmostEqual(ix, 320, delta=1.5)
-            self.assertAlmostEqual(iy, 200, delta=1.5)
 
 
 class Png(unittest.TestCase):
@@ -166,8 +161,7 @@ def image_part_for(driver):
 
 class AgentLoop(unittest.TestCase):
     def _profile(self, **kw):
-        return Profile(name="test", model="fake", coords=kw.pop("coords", "pixels"), keep_screenshots=2,
-                       evict_batch=1, **kw)
+        return Profile(name="test", model="fake", coords=kw.pop("coords", "pixels"), keep_screenshots=2, **kw)
 
     def test_form_in_simulator(self):
         from clickwright.agent import Agent

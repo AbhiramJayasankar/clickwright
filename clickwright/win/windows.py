@@ -140,6 +140,24 @@ def focus(hwnd):
     return ok and user32.GetForegroundWindow() == hwnd
 
 
+TERMINALS = {"windowsterminal.exe", "conhost.exe", "openconsole.exe", "cmd.exe", "powershell.exe", "pwsh.exe"}
+
+
+def minimise_terminal():
+    """Minimise the focused window if it is a terminal, and return its handle."""
+    w = foreground()
+    if not w or w.process not in TERMINALS:
+        return None
+    user32.ShowWindow(w.hwnd, api.SW_MINIMIZE)
+    time.sleep(0.3)
+    return w.hwnd
+
+
+def restore(hwnd):
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, api.SW_RESTORE)
+
+
 def visible_stack():
     """Every visible, non-minimised, non-cloaked top-level window, front to back,
     titled or not (popups and menus included). Used for redaction.

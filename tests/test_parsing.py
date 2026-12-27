@@ -95,6 +95,45 @@ class ToolCalls(unittest.TestCase):
         self.assertEqual(told, asked)
 
 
+class TwoTools(unittest.TestCase):
+    """What the model is offered: act with a list of actions, and finish."""
+
+    def test_what_is_offered_is_understood(self):
+        tools = {t["function"]["name"]: t["function"]["parameters"] for t in A.tool_schemas("pixels")}
+        self.assertEqual(list(tools), ["act", "finish"])
+        names = tools["act"]["properties"]["actions"]["items"]["properties"]["action"]["enum"]
+        at = {"x": 1, "y": 2, "x2": 30, "y2": 40, "text": "a", "n": 2}
+        acts = A.from_tool_calls([call("act", {"actions": [{"action": n, **at} for n in names]})])
+        self.assertEqual([a.error for a in acts], [None] * len(names))
+        got = {n: a.args for n, a in zip(names, acts)}
+        self.assertEqual(got["click"], {"x": 1, "y": 2, "button": "left", "clicks": 1, "modifiers": []})
+        self.assertEqual((got["double_click"]["clicks"], got["right_click"]["button"]), (2, "right"))
+        for n in ("drag", "zoom"):
+            self.assertEqual(got[n], {"x1": 1, "y1": 2, "x2": 30, "y2": 40})
+        self.assertEqual(got["scroll"], {"x": 1, "y": 2, "direction": "down", "amount": 2})
+        self.assertEqual((got["type"], got["key"], got["wait"]),
+                         ({"text": "a"}, {"keys": "a", "repeat": 2}, {"seconds": 2.0}))
+        self.assertEqual(one("finish", {"answer": "42", "success": False}).args, {"text": "42", "success": False})
+
+    def test_scroll_up_and_held_keys(self):
+        up = one("act", {"actions": [{"action": "scroll", "x": 1, "y": 2, "n": -4}]})
+        self.assertEqual((up.args["direction"], up.args["amount"]), ("up", 4))
+        for text, held in (("ctrl", ["ctrl"]), ("Ctrl+Shift", ["Ctrl", "Shift"]), ("Save button", []), ("", [])):
+            got = one("act", {"actions": [{"action": "click", "x": 1, "y": 2, "text": text}]})
+            self.assertEqual(got.args["modifiers"], held, text)
+
+    def test_other_ways_to_write_the_list(self):
+        click = {"action": "click", "x": 1, "y": 2}
+        for args in ({"actions": json.dumps([click])}, {"actions": click}, click):
+            self.assertEqual((one("act", args).name, one("act", args).error), ("click", None), args)
+        for args in ({}, {"actions": []}, {"actions": "click"}, {"actions": [5]}, {"actions": [{"x": 1}]}):
+            self.assertTrue(one("act", args).error, args)
+
+    def test_json_replies(self):
+        acts = A.from_text('{"actions": [{"action": "key", "text": "win"}, {"action": "finish", "answer": "ok"}]}')
+        self.assertEqual([(a.name, a.args.get("text")) for a in acts], [("key", None), ("answer", "ok")])
+
+
 class TextReplies(unittest.TestCase):
     def names(self, text):
         return [(a.name, a.args.get("text")) for a in A.from_text(text)]

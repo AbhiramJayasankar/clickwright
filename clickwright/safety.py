@@ -94,8 +94,7 @@ class Safety:
         """Note for the model when the focused window is protected (it is blacked out
         of the screenshot by the driver, and input to it is refused)."""
         if self._denied(fg):
-            return ("The focused window is private: it is blacked out and you cannot type into it. "
-                    "Switch to the window you need (click it, use the taskbar, or alt+tab).")
+            return "The focused window is private: you cannot type into it. Switch to another window first."
         return ""
 
     # --- per-action checks ----------------------------------------------

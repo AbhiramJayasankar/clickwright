@@ -56,17 +56,19 @@ class FakeDesktop(Driver):
     name = "fake"
 
     def __init__(self, windows=(), region=Rect(0, 0, 1920, 1200), image=(1280, 800), focused=None,
-                 noise_bytes=0, password=False):
+                 noise_bytes=0, password=False, look=None):
         self.windows = list(windows)
         self.frame = Frame(region, *image)
         self.focused = focused if focused is not None else (self.windows[0] if self.windows else None)
         self.password = password
+        self.look = look or len     # what the screen shows, as a function of the inputs so far
         self.inputs = []
         self.zooms = []
         self._png = png.encode_rgb(bytes(12), 2, 2) + random.Random(5).randbytes(noise_bytes)
 
-    def observe(self, max_long_edge, with_elements=False, max_elements=120):
-        return Observation(self._png, self.frame, (5, 5), dict(self.focused) if self.focused else None)
+    def observe(self, max_long_edge):
+        return Observation(self._png, self.frame, (5, 5), dict(self.focused) if self.focused else None,
+                           look=self.look(self.inputs))
 
     def zoom(self, region, max_long_edge):
         self.zooms.append(region)
@@ -124,6 +126,11 @@ def live_images(messages):
 
 def png_of(part):
     return base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+
+
+def told(messages):
+    """The newest result of the model's tool calls."""
+    return next(m["content"] for m in reversed(messages) if m["role"] == "tool")
 
 
 def texts(messages):

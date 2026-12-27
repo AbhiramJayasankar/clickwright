@@ -1,11 +1,15 @@
-"""Command line: python -m clickwright <command> ...
+"""Command line.
+
+  clickwright "task"            do a task on this PC (moves the mouse!)
+  clickwright                   ask for tasks, one after the other
+  clickwright <command> ...     (or python -m clickwright)
 
   check                         environment report (DPI, monitors, UIA, hotkey, profiles)
   models                        list the provider's models with prices
   capabilities -p PROFILE       probe text / image / tool calling (no screen use)
   calibrate -p PROFILE          measure the model's coordinate convention and aim (no screen use)
   sim -p PROFILE [--scene S]    run the agent in the offline simulator
-  run -p PROFILE "task"         run on the real desktop (moves the mouse!)
+  run -p PROFILE "task"         the same as clickwright "task"; `run --help` lists the options
   eval -p PROFILE [--which]     simulator and/or desktop eval with checks
   driver-test                   click-accuracy self-test of the Windows driver (moves the mouse!)
   screenshot out.png            save what the agent would see
@@ -112,19 +116,46 @@ def _safety(args, desktop=True):
 def cmd_run(args):
     from .agent import Agent
     from .driver import WindowsDriver
+    from .win import windows
     p = _profile(args)
     target = f"window:{args.window}" if args.window else ("screen" if args.all_screens else f"monitor:{args.monitor}")
     safety = _safety(args)
     driver = WindowsDriver(target, protect=safety.is_protected)
     print(f"Stop at any time: {args.kill_key}, or push the mouse into the top-left corner of the main screen.")
-    agent = Agent(p, driver, safety=safety, max_steps=args.max_steps, budget_usd=args.budget,
-                  token_budget=args.token_budget, element_hints=args.hints or None, dry_run=args.dry_run)
+    task = " ".join(args.task)
     try:
-        res = agent.run(args.task)
+        while task or not args.task:
+            if not task:
+                task = _ask_task()
+                if not task:
+                    break
+                safety.kill_switch.event.clear()    # stopping one task is not stopping the next
+            # This terminal would sit in front of the work, change with every line printed, and take the
+            # agent's typing. --confirm needs it.
+            terminal = None if args.confirm else windows.minimise_terminal()
+            try:
+                res = Agent(p, driver, safety=safety, max_steps=args.max_steps, budget_usd=args.budget,
+                            token_budget=args.token_budget, dry_run=args.dry_run).run(task)
+            finally:
+                if terminal:
+                    windows.restore(terminal)
+            _finish(res, args)
+            if args.task:
+                break
+            task = ""
     finally:
-        if safety.kill_switch:
-            safety.kill_switch.stop()
-    _finish(res, args)
+        safety.kill_switch.stop()
+
+
+def _ask_task():
+    """The next task, typed by the user. Keys left over from before the question don't count."""
+    try:
+        import msvcrt
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+        return input("\ntask (Enter to quit)> ").strip()
+    except EOFError:
+        return ""
 
 
 def cmd_sim(args):
@@ -134,7 +165,7 @@ def cmd_sim(args):
     p = _profile(args)
     driver = SimDriver(args.scene, seed=args.seed)
     agent = Agent(p, driver, safety=Safety(corner_failsafe=False), max_steps=args.max_steps,
-                  budget_usd=args.budget, element_hints=args.hints or None, platform_name="a simulated desktop")
+                  budget_usd=args.budget, platform_name="simulated")
     res = agent.run(args.task or driver.scene.task)
     passed, details = driver.scene.check(res.answer)
     print(f"check: {'PASS' if passed else 'FAIL'} {json.dumps(details)}")
@@ -148,7 +179,7 @@ def cmd_eval(args):
     factory = (lambda: _safety(args)) if args.which in ("desktop", "all") else None
     out, rows, summary = run_eval(p, which=args.which, only=args.only, repeats=args.repeats,
                                   max_steps=args.max_steps, seed=args.seed, budget_usd=args.budget,
-                                  safety_factory=factory, element_hints=args.hints or None)
+                                  safety_factory=factory)
     print((out / "results.md").read_text(encoding="utf-8"))
     print(f"results: {out}")
 
@@ -170,10 +201,10 @@ def cmd_screenshot(args):
     s = Safety(deny_apps=args.deny, deny_titles=args.deny_title, corner_failsafe=False)
     d = WindowsDriver(f"window:{args.window}" if args.window else f"monitor:{args.monitor}",
                       protect=s.is_protected)
-    obs = d.observe(args.max_long_edge, with_elements=args.hints)
+    obs = d.observe(args.max_long_edge)
     Path(args.out).write_bytes(obs.png)
     print(json.dumps({"saved": args.out, "frame": obs.frame.to_dict(), "cursor": obs.cursor,
-                      "foreground": obs.foreground, "elements": len(obs.elements),
+                      "foreground": obs.foreground,
                       "redacted_areas": obs.redacted, "capture_ms": round(obs.capture_ms)}, indent=1))
 
 
@@ -197,9 +228,11 @@ def _finish(res, args):
 
 
 def build_parser():
-    ap = argparse.ArgumentParser(prog="clickwright", description="Model-agnostic pixel computer-use agent")
+    ap = argparse.ArgumentParser(prog="clickwright", description="Computer use for Windows with any model.",
+                                 usage='clickwright "task" [options]  |  clickwright <command> [options]')
     ap.add_argument("--version", action="version", version=__version__)
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True, prog="clickwright", metavar="command")
+    ap.commands = sub.choices
 
     def prof(sp):
         sp.add_argument("-p", "--profile", default=os.environ.get("CLICKWRIGHT_PROFILE", "deepseek-flash-free"))
@@ -208,7 +241,6 @@ def build_parser():
         sp.add_argument("--max-steps", type=int, default=40)
         sp.add_argument("--budget", type=float, help="stop when the run has cost this many USD")
         sp.add_argument("--token-budget", type=int, help="stop after this many tokens")
-        sp.add_argument("--hints", action="store_true", help="send UI Automation element boxes as text hints")
         sp.add_argument("--open", action="store_true", help="open the HTML report when done")
 
     def safetyopts(sp):
@@ -263,7 +295,7 @@ def build_parser():
     g.add_argument("--window", metavar="REGEX", help="only show and act inside this window")
     g.add_argument("--all-screens", action="store_true")
     sp.add_argument("--dry-run", action="store_true", help="log actions without executing them")
-    sp.add_argument("task")
+    sp.add_argument("task", nargs="*", help="what to do; without one, you are asked")
     sp.set_defaults(fn=cmd_run)
 
     sp = sub.add_parser("eval")
@@ -275,7 +307,6 @@ def build_parser():
     sp.add_argument("--max-steps", type=int)
     sp.add_argument("--seed", type=int, default=0)
     sp.add_argument("--budget", type=float)
-    sp.add_argument("--hints", action="store_true")
     sp.set_defaults(fn=cmd_eval)
 
     sp = sub.add_parser("driver-test")
@@ -288,7 +319,6 @@ def build_parser():
     sp.add_argument("--monitor", type=int, default=0)
     sp.add_argument("--window")
     sp.add_argument("--max-long-edge", type=int, default=1280)
-    sp.add_argument("--hints", action="store_true")
     sp.add_argument("--deny", action="append", default=[], metavar="APP.exe", help="black out this app")
     sp.add_argument("--deny-title", action="append", default=[], metavar="REGEX")
     sp.set_defaults(fn=cmd_screenshot)
@@ -300,6 +330,19 @@ def build_parser():
     return ap
 
 
+def parse(argv):
+    """`clickwright "task" [run options]` is short for `clickwright run ...`."""
+    ap = build_parser()
+    first = argv[0] if argv else ""
+    if first in ("-h", "--help", "--version") or first in ap.commands and first != "run":
+        return ap.parse_args(argv)
+    if first == "run":
+        argv = argv[1:]
+    elif len(argv) == 1 and not first.startswith("-") and " " not in first:  # rather a mistyped command than a task
+        ap.error(f"no command {first!r}. Commands: {', '.join(ap.commands)}. For a task: clickwright run {first}")
+    return ap.commands["run"].parse_intermixed_args(argv)      # options may stand before or after the task
+
+
 def main(argv=None):
     # The Windows console defaults to cp1252; model text often has arrows, emoji, CJK.
     for stream in (sys.stdout, sys.stderr):
@@ -308,6 +351,6 @@ def main(argv=None):
         except (AttributeError, ValueError):
             pass
     load_env()
-    args = build_parser().parse_args(argv)
+    args = parse(sys.argv[1:] if argv is None else argv)
     rc = args.fn(args)
     return rc or 0

@@ -7,7 +7,7 @@ from clickwright import png
 from clickwright.driver import WindowsDriver
 from clickwright.geometry import Frame, Rect, fit_size
 from clickwright.safety import Safety, StopRun
-from support import FakeDesktop, ScriptedClient, run_agent, texts, window, windows_only
+from support import FakeDesktop, ScriptedClient, run_agent, texts, told, window, windows_only
 
 SECRET, PLAIN = (255, 0, 0), (0, 160, 0)   # no plain pixel has any red, so any red left is a leak
 
@@ -77,14 +77,13 @@ class Win(dict):
         return dict(self)
 
 
-def driver_for(stack, screen, elements=()):
+def driver_for(stack, screen):
     """A WindowsDriver with its Windows modules replaced."""
     d = WindowsDriver.__new__(WindowsDriver)
     d._screen = screen
     d._windows = types.SimpleNamespace(visible_stack=lambda: stack, foreground=lambda: Win(stack[0]),
                                        info=lambda h: next(Win(w) for w in stack if w["hwnd"] == h))
-    d._uia = types.SimpleNamespace(elements=lambda hwnd, region, max_elements: list(elements))
-    d.target, d.draw_cursor, d._hwnd, d._last_redactions = "screen", False, None, []
+    d.target, d.draw_cursor, d._hwnd = "screen", False, None
     d.protect = Safety(deny_apps=["secret"], corner_failsafe=False).is_protected
     return d
 
@@ -158,32 +157,6 @@ class RedactionWithGdi(Redaction):
     screen = GdiScreen
 
 
-class ElementHints(unittest.TestCase):
-    AREA = Rect(0, 0, 360, 240)
-
-    def names(self, stack, *elements):
-        obs = driver_for(stack, PaintedScreen(stack), [{"role": "edit", "name": n, "rect": r} for n, r in elements])
-        return [e["name"] for e in obs.observe(360, with_elements=True).elements]
-
-    def test_elements_of_an_ordinary_window(self):
-        stack = [window("notepad.exe", rect=self.AREA)]
-        self.assertEqual(self.names(stack, ("File", (0, 0, 40, 20))), ["File"])
-
-    def test_elements_under_a_private_window_are_dropped(self):
-        stack = [window("notepad.exe", rect=Rect(0, 0, 100, 240), hwnd=1),
-                 window("secret.exe", rect=Rect(100, 0, 260, 240), hwnd=2)]
-        self.assertEqual(self.names(stack, ("File", (0, 0, 40, 20)), ("Hidden", (150, 50, 200, 80))), ["File"])
-
-    def test_a_private_window_gives_no_elements_even_where_it_is_covered(self):
-        # The focused private window sits under an always-on-top one. That area is not blacked
-        # out, so the element's name was the only thing giving it away.
-        stack = [window("secret.exe", rect=self.AREA, hwnd=2)]
-        d = driver_for(stack, PaintedScreen(stack), [
-            {"role": "edit", "name": "Balance 1234", "rect": (10, 10, 60, 30)}])
-        d._windows.visible_stack = lambda: [window("clock.exe", rect=Rect(0, 0, 100, 100), hwnd=1)] + stack
-        self.assertEqual(d.observe(360, with_elements=True).elements, [])
-
-
 class PrivateWindowRules(unittest.TestCase):
     def test_app_names(self):
         s = Safety(deny_apps=["Slack", "Signal.EXE "], corner_failsafe=False)
@@ -227,12 +200,12 @@ class ProtectedWindowsInTheLoop(unittest.TestCase):
             with self.subTest(name):
                 inputs, client = self.run_calls([(name, args)])
                 self.assertEqual(inputs, [])
-                self.assertIn("refused", client.sent[1][-2]["content"])
+                self.assertIn("refused", told(client.sent[1]))
 
     def test_dropping_something_on_it_is_refused(self):
         inputs, client = self.run_calls([("drag", {"x1": 100, "y1": 100, "x2": 900, "y2": 100})])
         self.assertEqual(inputs, [])
-        self.assertIn("refused", client.sent[1][-2]["content"])
+        self.assertIn("refused", told(client.sent[1]))
 
     def test_dragging_inside_the_agents_window_works(self):
         inputs, _ = self.run_calls([("drag", {"x1": 100, "y1": 100, "x2": 300, "y2": 100})])
@@ -252,7 +225,8 @@ class ProtectedWindowsInTheLoop(unittest.TestCase):
     def test_the_rest_of_the_reply_is_dropped_after_a_refusal(self):
         inputs, client = self.run_calls([("click", {"x": 900, "y": 100}), ("type", {"text": "hello"})])
         self.assertEqual(inputs, [])
-        self.assertIn("not run", client.sent[1][-2]["content"])
+        self.assertIn("1 after it not run", self.run_calls([("act", {"actions": [
+            {"action": "click", "x": 900, "y": 100}, {"action": "type", "text": "hello"}]})])[1].sent[1][-1]["content"])
 
     def test_its_title_is_never_sent(self):
         by_title = Safety(deny_titles=["offer letter"], corner_failsafe=False)
@@ -264,14 +238,36 @@ class ProtectedWindowsInTheLoop(unittest.TestCase):
                     self.assertNotIn("Priya", texts(request))
         self.assertIn("private", texts(client.sent[0]))
 
-    def test_the_agents_own_title_is_sent(self):
-        _, client = self.run_calls()
-        self.assertIn('Focused window: "notes" (notepad.exe)', texts(client.sent[0]))
+    def test_the_model_is_told_once_that_the_focused_window_is_private(self):
+        _, client = self.run_calls([("wait", {})], [("wait", {})], focused=self.theirs)
+        self.assertEqual(texts(client.sent[-1]).count("The focused window is private"), 1)
+
+    def test_every_guard_holds_inside_a_list_of_actions(self):
+        click = {"action": "click", "x": 100, "y": 100}
+        for refused in ({"action": "click", "x": 900, "y": 100}, {"action": "double_click", "x": 900, "y": 100},
+                        {"action": "right_click", "x": 900, "y": 100}, {"action": "scroll", "x": 900, "y": 100, "n": 3},
+                        {"action": "drag", "x": 100, "y": 100, "x2": 900, "y2": 100},
+                        {"action": "drag", "x": 900, "y": 100, "x2": 100, "y2": 100}):
+            with self.subTest(refused):
+                inputs, client = self.run_calls([("act", {"actions": [click, refused, click]})])
+                self.assertEqual(inputs, [("click", 150, 150)])
+                self.assertIn("refused", told(client.sent[1]))
+                self.assertIn("1 before it done", told(client.sent[1]))
+
+    def test_the_guard_looks_again_before_each_action(self):
+        # The first click brings the private window to the front: the text after it must not land there.
+        d = FakeDesktop([self.mine, self.theirs], focused=self.mine)
+        d.click = lambda *a, **k: (d.inputs.append("click"), setattr(d, "focused", self.theirs))
+        client = ScriptedClient([("act", {"actions": [{"action": "click", "x": 100, "y": 100},
+                                                      {"action": "type", "text": "hello"}]})],
+                                [("finish", {"answer": "x"})])
+        run_agent(d, client, safety=self.safety)
+        self.assertEqual(d.inputs, ["click"])
 
     def test_password_box(self):
         inputs, client = self.run_calls([("type", {"text": "hunter2"})], password=True)
         self.assertEqual(inputs, [])
-        self.assertIn("password box", client.sent[1][-2]["content"])
+        self.assertIn("password box", told(client.sent[1]))
         allowed = Safety(allow_passwords=True, corner_failsafe=False)
         self.assertEqual(self.run_calls([("type", {"text": "a"})], password=True, safety=allowed)[0], [("type", "a")])
 

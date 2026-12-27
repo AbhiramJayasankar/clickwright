@@ -54,7 +54,7 @@ _PRICE_CACHE = {}
 
 
 class ChatClient:
-    def __init__(self, base_url, api_key, model, timeout=240, max_retries=5, extra_body=None,
+    def __init__(self, base_url, api_key, model, timeout=240, max_retries=8, extra_body=None,
                  price_in=None, price_out=None):
         if not base_url:
             raise ModelError("no API base URL (check the profile's api_base and your .env)")

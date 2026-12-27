@@ -9,7 +9,6 @@ import time
 
 from .driver import Driver, Observation
 from .geometry import Rect, Frame, fit_size
-from .repeats import tile_hashes
 from . import png as pngmod
 
 SCREEN_W, SCREEN_H = 1920, 1200
@@ -669,7 +668,7 @@ class SimDriver(Driver):
                                  "enabled": True, "password": False})
         return Observation(pngmod.encode_bgra(bgra, w, h), Frame(Rect(0, 0, SCREEN_W, SCREEN_H), w, h),
                            self._cursor, {"title": self.scene.title, "process": "simulator.exe"}, elements,
-                           self.target, tiles=tile_hashes(bgra, w, h), capture_ms=(time.time() - t0) * 1000)
+                           self.target, capture_ms=(time.time() - t0) * 1000)
 
     def zoom(self, region, max_long_edge):
         c = self._render()

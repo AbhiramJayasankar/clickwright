@@ -81,7 +81,7 @@ def check_desktop(task, answer, work):
 
 
 def run_eval(profile, which="sim", only=None, repeats=1, max_steps=None, seed=0, budget_usd=None,
-             safety_factory=None, driver_target="monitor:0", verbose=True, element_hints=None):
+             safety_factory=None, driver_target="monitor:0", verbose=True):
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = RUNS_DIR / f"eval-{stamp}-{profile.name}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -103,7 +103,7 @@ def run_eval(profile, which="sim", only=None, repeats=1, max_steps=None, seed=0,
                 driver = SimDriver(name, seed=seed + rep)
                 agent = Agent(profile, driver, client, Safety(corner_failsafe=False), max_steps=max_steps or 30,
                               budget_usd=budget_usd, runs_dir=out_dir, verbose=verbose,
-                              platform_name="a simulated desktop", element_hints=element_hints)
+                              platform_name="simulated")
                 res = agent.run(driver.scene.task)
                 passed, details = driver.scene.check(res.answer)
             else:
@@ -130,7 +130,7 @@ def run_eval(profile, which="sim", only=None, repeats=1, max_steps=None, seed=0,
                 time.sleep(2.5 if task.get("setup") else 0.5)
                 driver = WindowsDriver(driver_target, protect=safety.is_protected)
                 agent = Agent(profile, driver, client, safety, max_steps=max_steps or task.get("max_steps", 25),
-                              budget_usd=budget_usd, runs_dir=out_dir, verbose=verbose, element_hints=element_hints)
+                              budget_usd=budget_usd, runs_dir=out_dir, verbose=verbose)
                 try:
                     res = agent.run(_fmt(task["prompt"], work))
                 finally:

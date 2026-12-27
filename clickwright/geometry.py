@@ -89,34 +89,13 @@ def model_to_image(x, y, convention, image_w, image_h):
     raise ValueError(f"unknown coordinate convention {convention!r}")
 
 
-def image_to_model(x, y, convention, image_w, image_h):
-    """Inverse of model_to_image; used to describe element boxes to the model."""
-    if convention == "pixels":
-        return round(x), round(y)
-    if convention == "norm1000":
-        return round(x / image_w * 1000), round(y / image_h * 1000)
-    if convention == "norm999":
-        return round(x / (image_w - 1) * 999), round(y / (image_h - 1) * 999)
-    if convention == "norm1":
-        return round(x / image_w, 4), round(y / image_h, 4)
-    raise ValueError(f"unknown coordinate convention {convention!r}")
-
-
 def describe_convention(convention, image_w, image_h):
     """One sentence for the system prompt."""
-    if convention == "pixels":
-        return (f"Coordinates are integer pixels of the latest screenshot, which is {image_w}x{image_h}; "
-                f"(0,0) is the top-left corner, x grows to the right, y grows downwards.")
-    if convention == "norm1000":
-        return ("Coordinates are integers from 0 to 1000 relative to the screenshot "
-                "(0,0 is the top-left corner, 1000,1000 the bottom-right), whatever its pixel size.")
-    if convention == "norm999":
-        return ("Coordinates are integers from 0 to 999 relative to the screenshot "
-                "(0,0 is the top-left corner, 999,999 the bottom-right), whatever its pixel size.")
-    if convention == "norm1":
-        return ("Coordinates are decimals from 0 to 1 relative to the screenshot "
-                "(0,0 is the top-left corner, 1,1 the bottom-right).")
-    raise ValueError(convention)
+    what = {"pixels": f"pixels of the {image_w}x{image_h} screenshot",
+            "norm1000": "integers from 0 to 1000 across and down the screenshot",
+            "norm999": "integers from 0 to 999 across and down the screenshot",
+            "norm1": "decimals from 0 to 1 across and down the screenshot"}[convention]
+    return f"Coordinates are {what}, from its top-left corner."
 
 
 def intersect(a, b):

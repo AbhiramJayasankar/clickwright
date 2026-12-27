@@ -6,12 +6,13 @@ from dataclasses import dataclass, field
 from . import actions as A
 from .geometry import Rect, model_to_image
 from .llm import ChatClient, ModelError, image_part
-from .prompt import system_prompt, observation_text
-from .repeats import MAX_REFUSALS, REFUSED, RepeatWatch
+from .prompt import system_prompt
 from .runlog import RunLog
 from .safety import Safety, StopRun
 
-EVICTED = {"type": "text", "text": "[screenshot evicted]"}
+KEEP_REPLIES = 40    # older steps leave the conversation, half of them at a time so the prompt cache stays useful
+REMIND_EVERY = 10    # steps between reminders of the task, for models that finish but don't stop
+IDLE_HINT, IDLE_STOP = 3, 6     # replies in a row that changed nothing on the screen
 
 
 @dataclass
@@ -24,12 +25,11 @@ class RunResult:
     totals: dict = field(default_factory=dict)
     run_dir: str = ""
     duration_s: float = 0.0
-    goal_checks: int = 0        # times the model was asked to check its goal
 
 
 class Agent:
     def __init__(self, profile, driver, client=None, safety=None, max_steps=40, budget_usd=None,
-                 token_budget=None, element_hints=None, dry_run=False, log=True, runs_dir=None,
+                 token_budget=None, dry_run=False, log=True, runs_dir=None,
                  verbose=True, platform_name=None, extra_instructions=""):
         self.profile = profile
         self.driver = driver
@@ -38,7 +38,6 @@ class Agent:
         self.max_steps = max_steps
         self.budget_usd = budget_usd
         self.token_budget = token_budget
-        self.element_hints = profile.element_hints if element_hints is None else element_hints
         self.dry_run = dry_run
         self.log_enabled = log
         self.runs_dir = runs_dir
@@ -46,10 +45,8 @@ class Agent:
         self.platform_name = platform_name
         self.extra_instructions = extra_instructions
         self.convention, self.convention_source = profile.resolved_coords()
-        self._image_parts = []   # every image part sent, oldest first (mutated in place on eviction)
-        self._evicted = 0
         self.messages = []
-        self.repeats = RepeatWatch(0)   # run() sets it up; off until then
+        self._pictures = []     # (message, its text, has a full screenshot) for messages with images, oldest first
 
     # --- helpers -----------------------------------------------------------
     def _say(self, text):
@@ -58,48 +55,55 @@ class Agent:
 
     def _observe(self):
         self.safety.check_kill(self.driver.cursor())
-        obs = self.driver.observe(self.profile.max_long_edge, with_elements=self.element_hints,
-                                  max_elements=self.profile.max_elements)
-        obs.foreground_private = self.safety.is_protected(obs.foreground)
-        obs.note = self.safety.check_foreground(obs.foreground)
-        if obs.redacted:
-            obs.note = (obs.note + " " if obs.note else "") +                 f"{obs.redacted} private area(s) are blacked out; ignore them."
-        return obs
+        return self.driver.observe(self.profile.max_long_edge)
 
-    def _add_image(self, png):
-        part = image_part(png)
-        self._image_parts.append(part)
-        return part
+    def _show(self, text, png=None, zooms=()):
+        """Add a user message. Pictures that are no longer needed leave the conversation for it."""
+        content = [{"type": "text", "text": text}] if text else []
+        for z in zooms:
+            content += [{"type": "text", "text": "Zoom:"}, image_part(z)]
+        if png:
+            if zooms:
+                content.append({"type": "text", "text": "Screen:"})
+            content.append(image_part(png))
+        for p in [p for p in self._pictures if not p[2]]:   # a zoom is for one reply only
+            self._drop(p)
+        if png:
+            while sum(p[2] for p in self._pictures) >= max(1, self.profile.keep_screenshots):
+                self._drop(next(p for p in self._pictures if p[2]))
+        if not content:
+            return
+        msg = {"role": "user", "content": content if zooms or png else text}
+        self.messages.append(msg)
+        if zooms or png:
+            self._pictures.append((msg, text, bool(png)))
 
-    def _evict(self):
-        keep = max(1, self.profile.keep_screenshots)
-        batch = max(1, self.profile.evict_batch)
-        live = len(self._image_parts) - self._evicted
-        if live > keep + batch - 1:
-            target = len(self._image_parts) - keep
-            for part in self._image_parts[self._evicted:target]:
-                part.clear()
-                part.update(EVICTED)
-            self._evicted = target
-        if self.profile.max_request_mb:
-            self._evict_to_size(self.profile.max_request_mb * 1_000_000)
+    def _drop(self, picture):
+        msg, text, _ = picture
+        self._pictures = [p for p in self._pictures if p is not picture]
+        if text:
+            msg["content"] = text
+        else:
+            self.messages = [m for m in self.messages if m is not msg]
 
-    def _request_bytes(self):
-        return len(json.dumps(self.messages))  # ASCII, exactly as the client sends it
+    def _drop_oldest(self):
+        """Drop the oldest picture, never the newest screenshot. False if there is nothing left to drop."""
+        newest = next((p for p in reversed(self._pictures) if p[2]), None)
+        old = next((p for p in self._pictures if p is not newest), None)
+        if old:
+            self._drop(old)
+        return old is not None
 
-    def _evict_oldest(self):
-        """Evict the oldest live screenshot, never the newest. False if nothing left to evict."""
-        if len(self._image_parts) - self._evicted <= 1:
-            return False
-        part = self._image_parts[self._evicted]
-        part.clear()
-        part.update(EVICTED)
-        self._evicted += 1
-        return True
-
-    def _evict_to_size(self, limit):
-        # 5% headroom for tool schemas and headers.
-        while self._request_bytes() > limit * 0.95 and self._evict_oldest():
+    def _fit(self):
+        """Keep the conversation short, and the request under the provider's size cap."""
+        replies = [i for i, m in enumerate(self.messages) if m["role"] == "assistant"]
+        if len(replies) > KEEP_REPLIES:
+            cut = replies[-KEEP_REPLIES // 2]
+            shown = [p[0] for p in self._pictures]
+            self.messages = (self.messages[:2] + [{"role": "user", "content": "[earlier steps left out]"}]
+                             + [m for m in self.messages[2:cut] if any(m is s for s in shown)] + self.messages[cut:])
+        limit = (self.profile.max_request_mb or 0) * 950_000    # 5% headroom for tool schemas and headers
+        while limit and len(json.dumps(self.messages)) > limit and self._drop_oldest():
             pass
 
     def _to_image(self, x, y, frame):
@@ -128,11 +132,11 @@ class Agent:
                 rec.update(ok=True, text="finished", answer=a["text"], success=a["success"])
                 return rec
             if act.name == "screenshot":
-                rec.update(ok=True, text="ok, a new screenshot follows")
+                rec.update(ok=True, text="ok")
                 return rec
             if act.name == "wait":
                 d.wait(a["seconds"])
-                rec.update(ok=True, text=f"waited {a['seconds']}s")
+                rec.update(ok=True, text="ok")
                 return rec
             if act.name == "zoom":
                 (ix1, iy1), (sx1, sy1) = self._to_screen(a["x1"], a["y1"], frame)
@@ -140,8 +144,7 @@ class Agent:
                 region = Rect(min(sx1, sx2), min(sy1, sy2), max(2, abs(sx2 - sx1)), max(2, abs(sy2 - sy1)))
                 png, w, h = d.zoom(region, self.profile.max_long_edge)
                 rec.update(ok=True, image_xy=[ix1, iy1, ix2, iy2], screen_rect=region.to_dict(),
-                           text=f"zoomed view of ({a['x1']},{a['y1']})-({a['x2']},{a['y2']}) follows as an image "
-                                f"({w}x{h}); keep using full-screenshot coordinates", zoom_png=png)
+                           text="ok", zoom_size=[w, h], zoom_png=png)
                 return rec
 
             # input actions -------------------------------------------------
@@ -169,9 +172,6 @@ class Agent:
             if err:
                 rec.update(ok=False, text=err)
                 return rec
-            if self.repeats.refuses(rec):
-                rec.update(ok=False, refused_repeat=True, text=REFUSED.format(n=self.repeats.idle))
-                return rec
             desc = _describe(act, rec, target)
             if not s.ask(desc):
                 rec.update(ok=False, text="refused by the user at the confirmation prompt")
@@ -196,14 +196,12 @@ class Agent:
                 d.type_text(a["text"])
             elif act.name == "key":
                 d.key(a["keys"], a["repeat"])
+            d.settle()      # the next action of this reply may need what this one opened
             rec.update(ok=True, text="ok")
             return rec
         except StopRun:
             raise
-        except (ValueError, KeyError) as e:
-            rec.update(ok=False, text=f"error: {e}")
-            return rec
-        except OSError as e:
+        except (ValueError, KeyError, OSError) as e:
             rec.update(ok=False, text=f"error: {e}")
             return rec
         finally:
@@ -217,23 +215,19 @@ class Agent:
             "profile_settings": p.public_dict(), "convention": self.convention,
             "convention_source": self.convention_source, "driver": self.driver.name,
             "target": getattr(self.driver, "target", ""), "max_steps": self.max_steps,
-            "dry_run": self.dry_run, "element_hints": self.element_hints})
+            "dry_run": self.dry_run})
         t_start = time.time()
         result = RunResult("error")
         step = 0
-        # A dry run changes nothing on purpose, so repeats say nothing about the model there.
-        self.repeats = RepeatWatch(0 if self.dry_run else p.repeat_limit)
-        goal_check = ""
+        idle = 0        # replies in a row whose input changed nothing on the screen
         try:
             obs = self._observe()
-            self.repeats.start(obs)
             f = obs.frame
             sys_text = system_prompt(self.convention, f.image_w, f.image_h, p.output, self.platform_name,
                                      self.extra_instructions)
             log.image("step_001.png", obs.png)
-            first = [{"type": "text", "text": f"Task: {task}\n\n" + observation_text(obs, self.convention, 1, self.max_steps, note=obs.note)},
-                     self._add_image(obs.png)]
-            self.messages = [{"role": "system", "content": sys_text}, {"role": "user", "content": first}]
+            self.messages, self._pictures = [{"role": "system", "content": sys_text}], []
+            self._show(" ".join(x for x in (f"Task: {task}", self.safety.check_foreground(obs.foreground)) if x), obs.png)
             tools = A.tool_schemas(self.convention) if tool_mode else None
             empty_replies, failing_replies = 0, 0
             self._say(f"[clickwright] {p.name} ({p.model}) | coords={self.convention} ({self.convention_source}) | "
@@ -253,7 +247,7 @@ class Agent:
                     break
                 self.safety.check_kill(self.driver.cursor())
 
-                self._evict()
+                self._fit()
                 try:
                     comp = self.client.complete(self.messages, tools=tools, max_tokens=p.max_tokens,
                                                 temperature=p.temperature)
@@ -261,7 +255,7 @@ class Agent:
                     comp = None
                     if e.status == 413:
                         # Request too large for the provider: keep only the newest screenshot and retry once.
-                        while self._evict_oldest():
+                        while self._drop_oldest():
                             pass
                         self._say("  request too large (HTTP 413); dropped older screenshots and retrying")
                         try:
@@ -284,19 +278,17 @@ class Agent:
                 if tool_mode and comp.tool_calls:
                     assistant["tool_calls"] = [{"id": tc.get("id"), "type": "function",
                                                 "function": {"name": (tc.get("function") or {}).get("name"),
-                                                             "arguments": (tc.get("function") or {}).get("arguments") or "{}"}}
+                                                             "arguments": _valid_json(tc)}}
                                                for tc in comp.tool_calls]
                 if p.carry_reasoning and comp.reasoning:
                     assistant["reasoning_content"] = comp.reasoning
                 self.messages.append(assistant)
 
                 record = {"step": step, "screenshot": f"step_{step:03d}.png", "frame": obs.frame.to_dict(),
-                          "cursor": obs.cursor, "foreground": obs.foreground, "elements": len(obs.elements),
+                          "cursor": obs.cursor, "foreground": obs.foreground,
                           "capture_ms": round(obs.capture_ms), "content": comp.content, "reasoning": comp.reasoning,
                           "tool_calls": comp.tool_calls, "finish_reason": comp.finish_reason, "usage": comp.usage,
                           "cost_usd": comp.cost, "latency_s": round(comp.latency, 2), "attempts": comp.attempts}
-                if goal_check:   # what the model was told before this reply
-                    record["goal_check"] = goal_check
 
                 if not acts:
                     empty_replies += 1
@@ -306,12 +298,9 @@ class Agent:
                         result = RunResult("done", answer=comp.content.strip(), success=True)
                         break
                     if comp.finish_reason == "length":
-                        nudge = ("Your reply was cut off by the output limit before any action. "
-                                 "Think less and reply with an action.")
+                        nudge = "Your reply was cut off before any action. Think less, then act."
                     else:
-                        nudge = ("No action was found in your reply. Call one of the tools, or call answer if the "
-                                 "task is finished." if tool_mode else
-                                 "No action was found. Reply with the JSON object described in the instructions.")
+                        nudge = "No action found. Call act, or finish." if tool_mode else "No JSON action found."
                     self._say(f"  step {step}: no action ({comp.finish_reason or 'stop'}), nudging")
                     if empty_replies >= 3:
                         result = RunResult("stuck", reason="three replies in a row without an action")
@@ -345,53 +334,45 @@ class Agent:
                 self._say(f"  step {step}: " + "; ".join(_short(r) for r in results)
                           + f" | {comp.latency:.1f}s" + (f" | ${comp.cost:.5f}" if comp.cost else ""))
 
-                if tool_mode and comp.tool_calls:
-                    answered = set()
-                    for r in results:
-                        if r.get("call_id"):
-                            self.messages.append({"role": "tool", "tool_call_id": r["call_id"], "content": r["text"]})
-                            answered.add(r["call_id"])
-                    for tc in comp.tool_calls:  # every call needs a result, even if skipped
-                        if tc.get("id") and tc["id"] not in answered:
-                            self.messages.append({"role": "tool", "tool_call_id": tc["id"],
-                                                  "content": "not run: the task already finished"})
-                    result_note = ""
-                else:
-                    result_note = "Results of your actions: " + "; ".join(
-                        f"{r['name']}: {r['text']}" for r in results)
-
                 if finished:
                     ok = finished.get("success", True)
                     result = RunResult("done" if ok else "failed", answer=finished.get("answer", ""), success=ok)
                     break
-                if any(r.get("refused_repeat") for r in results):
-                    self.repeats.refusals += 1
-                    if self.repeats.refusals >= MAX_REFUSALS:
-                        result = RunResult("stuck", reason="kept repeating an action that changes nothing on the screen")
-                        break
                 if failing_replies >= 5:
                     result = RunResult("stuck", reason="five replies in a row where every action failed")
                     break
 
-                if any(r["ok"] and r["name"] in A.INPUT_ACTIONS for r in results) and not self.dry_run:
-                    self.driver.settle()
-                obs = self._observe()
+                old, obs = obs, self._observe()
                 log.image(f"step_{step + 1:03d}.png", obs.png)
-                content = []
-                goal_check = self.repeats.after(results, obs, task)
-                if goal_check:
-                    self._say("  goal check: the model is repeating itself")
-                text = observation_text(obs, self.convention, step + 1, self.max_steps,
-                                        note=" ".join(x for x in (result_note, obs.note, goal_check,
-                                                                  _steps_left(self.max_steps - step, self.max_steps))
-                                                      if x))
-                content.append({"type": "text", "text": text})
-                for png, rec in zooms:
-                    content.append({"type": "text", "text": f"Zoomed view ({rec['text'].split(' follows')[0]}):"})
-                    content.append(self._add_image(png))
-                content.append({"type": "text", "text": "Current screenshot:"})
-                content.append(self._add_image(obs.png))
-                self.messages.append({"role": "user", "content": content})
+                same = obs.same_screen(old)
+                if not same or any(r["name"] == "wait" for r in results):
+                    idle = 0
+                elif any(r["ok"] and r["name"] in A.INPUT_ACTIONS for r in results) and not self.dry_run:
+                    idle += 1
+                if idle >= IDLE_STOP:
+                    result = RunResult("stuck", reason=f"{idle} replies in a row changed nothing on the screen")
+                    break
+
+                # Only what the picture doesn't show. An unchanged screen is not sent again.
+                notes = []
+                if same and not zooms and all(r["ok"] for r in results):
+                    notes.append("The screen did not change.")
+                if obs.frame != old.frame:
+                    notes.append(f"The screenshot is now {obs.frame.image_w}x{obs.frame.image_h}.")
+                private = self.safety.check_foreground(obs.foreground)
+                notes.append(private if private != self.safety.check_foreground(old.foreground) else "")
+                notes.append(_reminder(task, step + 1, self.max_steps, idle))
+                notes = " ".join(n for n in notes if n)
+                if tool_mode and comp.tool_calls:
+                    for i, tc in enumerate(comp.tool_calls):    # every call needs a result
+                        text = _told([r for r in results if r["call_id"] == tc["id"]])
+                        if notes and i == len(comp.tool_calls) - 1:
+                            text += ". " + notes
+                        self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": text})
+                    notes = ""
+                elif any(not r["ok"] for r in results):
+                    notes = f"{_told(results)}. {notes}".strip()
+                self._show(notes, None if same else obs.png, [png for png, _ in zooms])
         except StopRun as e:
             result = RunResult("stopped", reason=str(e))
             self._say(f"[clickwright] stopped: {e}")
@@ -403,28 +384,49 @@ class Agent:
         finally:
             result.steps = step if step <= self.max_steps else self.max_steps
             result.totals = dict(self.client.total)
-            result.goal_checks = self.repeats.checks
             result.duration_s = round(time.time() - t_start, 2)
             result.run_dir = str(log.dir) if self.log_enabled else ""
             log.finish({"status": result.status, "answer": result.answer, "success": result.success,
-                        "reason": result.reason, "steps": result.steps, "totals": result.totals,
-                        "goal_checks": result.goal_checks})
+                        "reason": result.reason, "steps": result.steps, "totals": result.totals})
         self._say(f"[clickwright] {result.status}" + (f": {result.answer}" if result.answer else "")
                   + (f" ({result.reason})" if result.reason else "")
                   + f" | {result.steps} steps, {result.duration_s}s, "
-                  + f"{result.totals.get('prompt_tokens', 0)}+{result.totals.get('completion_tokens', 0)} tokens"
+                  + "{prompt_tokens} tokens in ({cached_tokens} cached), {completion_tokens} out".format(**result.totals)
                   + (f", ${result.totals.get('cost_usd', 0):.4f}" if result.totals.get('cost_usd') else ""))
         return result
 
 
-def _steps_left(left, max_steps):
-    """A reminder near the end of a run, so finished work is reported instead of running into the limit."""
-    if max_steps < 10 or left not in (1, 3):
-        return ""
-    if left == 1:
-        return "This is your last reply: call answer now, with success=false if the task is not done."
-    return ("Only 3 replies are left. If the task is done, call answer now. If not, do the most important thing "
-            "that is missing, and use the last reply for answer.")
+def _reminder(task, step, max_steps, idle):
+    """Now and then a word against running on: the work may be done, or going nowhere."""
+    if step == max_steps:
+        return "This is your last step: finish now."
+    if idle and idle % IDLE_HINT == 0:
+        return f"{idle} replies in a row changed nothing: finish if the task is done, or try something else."
+    if step % REMIND_EVERY == 0:
+        return f"Step {step} of {max_steps}. If the screen shows this done, finish now: {task[:300]}"
+    return ""
+
+
+def _told(results):
+    """One short result for the actions of a call."""
+    bad = next((i for i, r in enumerate(results) if not r["ok"]), None)
+    if bad is None:
+        return "ok"
+    left = len(results) - bad - 1
+    return (f"{results[bad]['name']}: {results[bad]['text']}" + (f" ({bad} before it done)" if bad else "")
+            + (f" ({left} after it not run)" if left else ""))
+
+
+def _valid_json(tool_call):
+    """The call's arguments as sent back to the provider. Some refuse a conversation with a cut-off call in it."""
+    args = (tool_call.get("function") or {}).get("arguments") or "{}"
+    try:
+        json.loads(args)
+        return args
+    except TypeError:       # sent as an object
+        return json.dumps(args)
+    except ValueError:
+        return "{}"
 
 
 def _describe(act, rec, target):
