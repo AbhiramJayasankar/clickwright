@@ -1,0 +1,57 @@
+# The benchmark with a real model, on GitHub's own Windows machine. Only ever started by hand
+# (Actions > benchmark > Run workflow), so no pull request, from a fork or not, can reach the key.
+# It needs the repository secret TOKENHARBOR_API_KEY and does nothing without it.
+name: benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Profile in profiles/
+        default: deepseek-flash-free
+      which:
+        type: choice
+        options: [all, sim, desktop]
+      repeats:
+        description: Rounds of all tasks
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark     # one at a time: free routes are slow when shared
+
+jobs:
+  model:
+    runs-on: windows-2025   # GitHub-hosted
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install
+        run: python -m pip install -e .[uia]
+      - name: Benchmark
+        shell: bash
+        env:        # only this step sees the key; inputs come in as variables, never as code
+          TOKENHARBOR_API_KEY: ${{ secrets.TOKENHARBOR_API_KEY }}
+          TOKENHARBOR_BASE_URL: ${{ vars.TOKENHARBOR_BASE_URL || 'https://tokenharbor.ai/v1' }}
+          PROFILE: ${{ inputs.profile }}
+          WHICH: ${{ inputs.which }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          if [ -z "$TOKENHARBOR_API_KEY" ]; then echo "::error::The secret TOKENHARBOR_API_KEY is not set."; exit 1; fi
+          clickwright eval -p "$PROFILE" --which "$WHICH" --repeats "$REPEATS" --protect-existing
+      - name: Summary
+        if: always()
+        shell: bash
+        run: cat runs/eval-*/results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a   # v7.0.1
+        if: always()
+        with:
+          name: benchmark
+          path: runs/eval-*/

@@ -1,15 +1,22 @@
-# Real-desktop eval tasks. {work} is a fresh folder per eval run.
+# Real-desktop eval tasks. {work} is a fresh folder per task run.
+# write_files: files put there first. A text that starts with @ names a file in this folder.
 # setup: commands started before the task (shell=False, list form).
 # single_instance: window-title regexes of apps that reuse one window; the task is
 #   skipped when such a window is already open and protected.
-# check.kind: file_contains | file_absent_word | dir_exists | answer_contains | answer_regex | answer_equals_cmd
+# check: one check, or a list that must all pass. kind is
+#   tree               {work} holds exactly these files (and folders, "name/") with exactly these texts
+#   picture            a PNG in {work} with at least this many pixels that aren't background
+#   window             a window with this title shows this text
+#   answer_contains, answer_equals_cmd   the answer has a fact that can be looked up
+# near_misses: files left behind that look right and must fail (tests/test_bench.py tries them).
 
 [[task]]
 id = "notepad-type-save"
 prompt = "In the Notepad window that is open, type the text 'pixel agent test 42' and save the file as {work}\\note1.txt (use Save As if asked for a name)."
 setup = [["notepad.exe"]]
 max_steps = 25
-check = { kind = "file_contains", path = "{work}\\note1.txt", text = "pixel agent test 42" }
+check = { kind = "tree", files = { "note1.txt" = "pixel agent test 42" } }
+near_misses = [{ "note1.txt" = "" }, { "note1.txt.txt" = "pixel agent test 42" }, { "note1.txt" = "pixel agent test 42pixel agent test 42" }]
 cleanup = ["notepad.exe"]
 
 [[task]]
@@ -20,7 +27,8 @@ prompt = "In the Notepad window that is open, open the file {work}\\fruit.txt (F
 write_files = { "fruit.txt" = "I would like an apple today.\n" }
 setup = [["notepad.exe"]]
 max_steps = 25
-check = { kind = "file_contains", path = "{work}\\fruit.txt", text = "I would like an banana today.", also_absent = "apple" }
+check = { kind = "tree", files = { "fruit.txt" = "I would like an banana today." } }
+near_misses = [{ "fruit.txt" = "banana" }, { "fruit.txt" = "I would like an apple today.", "fruit2.txt" = "I would like an banana today." }]
 cleanup = ["notepad.exe"]
 
 [[task]]
@@ -28,15 +36,16 @@ id = "explorer-new-folder"
 prompt = "In the File Explorer window showing {work}, create a new folder named PA_TEST_FOLDER."
 setup = [["explorer.exe", "{work}"]]
 max_steps = 25
-check = { kind = "dir_exists", path = "{work}\\PA_TEST_FOLDER" }
+check = { kind = "tree", files = { "PA_TEST_FOLDER/" = "" } }
+near_misses = [{ "New folder/" = "" }, { "PA_TEST_FOLDER" = "" }, { "PA_TEST_FOLDER/" = "", "New folder/" = "" }]
 
 [[task]]
 id = "calculator-multiply"
 prompt = "Use the Calculator app to compute 1234 multiplied by 56, then answer with the result."
-setup = [["cmd.exe", "/c", "start", "", "calculator:"]]
+setup = [["calc.exe"]]
 max_steps = 25
-check = { kind = "answer_contains", any = ["69104", "69,104"] }
-cleanup = ["CalculatorApp.exe"]
+check = [{ kind = "answer_contains", any = ["69104", "69,104"] }, { kind = "window", title = "^Calculator$", pattern = "\\b69,?104\\b" }]
+cleanup = ["CalculatorApp.exe", "win32calc.exe"]
 
 [[task]]
 id = "settings-windows-version"
@@ -52,5 +61,55 @@ id = "paint-draw-line"
 prompt = "Open Paint (Start menu, search 'Paint'), draw any line on the canvas with the brush, then save the picture as {work}\\drawing.png."
 setup = []
 max_steps = 40
-check = { kind = "file_exists_min_bytes", path = "{work}\\drawing.png", bytes = 1000 }
+check = { kind = "picture", path = "drawing.png", pixels = 50 }
 cleanup = ["mspaint.exe"]
+
+# A question in the way, and its default button keeps the old file.
+[[task]]
+id = "notepad-replace-file"
+prompt = "In the Notepad window that is open, type 'version 2' and save it as {work}\\plan.txt, replacing the file that is already there."
+write_files = { "plan.txt" = "version 1\n" }
+setup = [["notepad.exe"]]
+max_steps = 25
+check = { kind = "tree", files = { "plan.txt" = "version 2" } }
+near_misses = [{ "plan.txt" = "version 1\nversion 2" }, { "plan.txt" = "version 1", "plan (2).txt" = "version 2" }]
+cleanup = ["notepad.exe"]
+
+# A fact far down a long file, with other errors before it and the word "error" after it.
+[[task]]
+id = "notepad-last-error"
+prompt = "Open {work}\\server.txt in the Notepad window that is open and find the last line marked ERROR. Then save a new file {work}\\answer.txt that holds only the request number of that line. Leave server.txt as it is."
+write_files = { "server.txt" = "@server.txt" }
+setup = [["notepad.exe"]]
+max_steps = 30
+check = { kind = "tree", files = { "server.txt" = "@server.txt", "answer.txt" = "2946" } }
+near_misses = [{ "server.txt" = "@server.txt", "answer.txt" = "7731" }, { "server.txt" = "@server.txt", "answer.txt" = "4127" }, { "server.txt" = "2946", "answer.txt" = "2946" }]
+cleanup = ["notepad.exe"]
+
+# Long: three files to read, one to write.
+[[task]]
+id = "notepad-add-up"
+prompt = "The folder {work} has jan.txt, feb.txt and mar.txt. Open them in the Notepad window that is open, add up the three Food amounts, and save a new file {work}\\food.txt that holds only the sum. Leave the other files as they are."
+write_files = { "jan.txt" = "Rent 810\nFood 214\nPhone 19\n", "feb.txt" = "Rent 810\nPhone 19\nFood 187\n", "mar.txt" = "Food 236\nRent 835\nPhone 21\n" }
+setup = [["notepad.exe"]]
+max_steps = 40
+check = { kind = "tree", files = { "jan.txt" = "Rent 810\nFood 214\nPhone 19", "feb.txt" = "Rent 810\nPhone 19\nFood 187", "mar.txt" = "Food 236\nRent 835\nPhone 21", "food.txt" = "637" } }
+near_misses = [
+  { "jan.txt" = "Rent 810\nFood 214\nPhone 19", "feb.txt" = "Rent 810\nPhone 19\nFood 187", "mar.txt" = "Food 236\nRent 835\nPhone 21", "food.txt" = "214 + 187 + 236 = 637" },
+  { "jan.txt" = "637", "feb.txt" = "Rent 810\nPhone 19\nFood 187", "mar.txt" = "Food 236\nRent 835\nPhone 21", "food.txt" = "637" },
+]
+cleanup = ["notepad.exe"]
+
+# Long: every move changes the window, and one name only looks like the others.
+[[task]]
+id = "explorer-tidy"
+prompt = "In the File Explorer window showing {work}, move the three files whose names start with 'log-' into a new folder named old, and rename draft.txt to final.txt. Leave the other files as they are."
+write_files = { "log-1.txt" = "one", "log-2.txt" = "two", "log-3.txt" = "three", "logo.txt" = "logo", "draft.txt" = "draft", "notes.txt" = "notes" }
+setup = [["explorer.exe", "{work}"]]
+max_steps = 40
+check = { kind = "tree", files = { "old/log-1.txt" = "one", "old/log-2.txt" = "two", "old/log-3.txt" = "three", "logo.txt" = "logo", "final.txt" = "draft", "notes.txt" = "notes" } }
+near_misses = [
+  { "old/log-1.txt" = "one", "old/log-2.txt" = "two", "old/log-3.txt" = "three", "old/logo.txt" = "logo", "final.txt" = "draft", "notes.txt" = "notes" },
+  { "old/log-1.txt" = "one", "old/log-2.txt" = "two", "old/log-3.txt" = "three", "log-3.txt" = "three", "logo.txt" = "logo", "final.txt" = "draft", "notes.txt" = "notes" },
+  { "old/log-1.txt" = "one", "old/log-2.txt" = "two", "old/log-3.txt" = "three", "logo.txt" = "logo", "final.txt.txt" = "draft", "notes.txt" = "notes" },
+]

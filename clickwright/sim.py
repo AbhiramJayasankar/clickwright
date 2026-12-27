@@ -46,6 +46,10 @@ class Scene:
         self.focus = None
         self.events = []
         self.select_all = False
+        self.clock = 0.0    # simulated seconds: every screenshot and `wait` moves it on
+
+    def tick(self, seconds):
+        self.clock += seconds
 
     # events --------------------------------------------------------------
     def widget_at(self, x, y):
@@ -142,6 +146,11 @@ class Scene:
             if w.state.get("checked"):
                 c.line(r.left + 5, r.top + 12, r.left + 10, r.top + 18, INK, 3)
                 c.line(r.left + 10, r.top + 18, r.left + 20, r.top + 5, INK, 3)
+            c.text(r.left + 34, r.top, w.label, 18, INK)
+        elif w.kind == "radio":
+            c.ellipse(r.left, r.top + 1, 22, 22, fill=(255, 255, 255), outline=INK)
+            if w.state.get("checked"):
+                c.ellipse(r.left + 6, r.top + 7, 10, 10, fill=INK)
             c.text(r.left + 34, r.top, w.label, 18, INK)
         elif w.kind == "label":
             c.text(r.left, r.top, w.label, w.state.get("size", 18), w.state.get("color", INK),
@@ -625,9 +634,213 @@ class StepperScene(Scene):
                                                                                  "value": self.value}
 
 
+class WizardScene(Scene):
+    """Long work: seven pages, defaults that have to be changed, and nothing to tell you if one was missed."""
+    title = "Atlas Setup"
+    WANT = {"name": "atlas-07", "edition": "Studio", "parts": ["Editor", "Command line"],
+            "folder": "D:\\Apps\\Atlas", "updates": "Ask first"}
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        r = self.rng
+        self.code = str(r.randint(1000, 9999))
+        self.win = Rect(r.randint(100, 900), r.randint(100, 450), 860, 600)
+        x, y = self.win.left + 50, self.win.top + 150
+
+        def choice(kind, labels, on):
+            return [Widget(kind, x, y + i * 60, 400, 26, t, checked=t in on) for i, t in enumerate(labels)]
+        self.name = Widget("field", x, y + 20, 560, 48, "Computer name", value="")
+        self.editions = choice("radio", ["Home", "Team", "Studio"], ["Home"])
+        self.parts = choice("checkbox", ["Editor", "Sample files", "Fonts", "Command line"], ["Editor", "Sample files"])
+        self.folder = Widget("field", x, y + 20, 560, 48, "Install in", value="C:\\Program Files\\Atlas")
+        self.updates = choice("radio", ["Automatic", "Ask first", "Never"], ["Automatic"])
+        self.pages = [("Name this computer", [self.name]), ("Edition", self.editions), ("Parts to install", self.parts),
+                      ("Folder", [self.folder]), ("Updates", self.updates), ("Ready to install", []), ("Finished", [])]
+        self.back = Widget("button", self.win.right - 330, self.win.bottom - 80, 130, 48, "Back")
+        self.next = Widget("button", self.win.right - 180, self.win.bottom - 80, 130, 48, "Next", primary=True)
+        self.page = 0
+        self.installed = None
+        w = self.WANT
+        self.task = (f"Finish the Atlas setup: computer name '{w['name']}', edition {w['edition']}, install only the parts "
+                     f"{' and '.join(w['parts'])}, in the folder {w['folder']}, and set updates to '{w['updates']}'. Then "
+                     "answer with the licence number shown on the last page.")
+        self._show()
+
+    def _show(self):
+        self.next.label = "Install" if self.page == 5 else "Next"
+        self.widgets = self.pages[self.page][1] + ([self.back, self.next] if self.page < 6 else [])
+        self.focus = None
+
+    def _picked(self, group):
+        return [w.label for w in group if w.state["checked"]]
+
+    def settings(self):
+        return {"name": self.name.state["value"], "edition": self._picked(self.editions)[0],
+                "parts": self._picked(self.parts), "folder": self.folder.state["value"],
+                "updates": self._picked(self.updates)[0]}
+
+    def activate(self, w):
+        if w.kind == "radio":
+            for other in self.pages[self.page][1]:
+                other.state["checked"] = other is w
+        elif w in (self.next, self.back):
+            if w is self.next and self.page == 5:
+                self.installed = self.settings()
+            self.page = max(0, self.page + (1 if w is self.next else -1))
+            self._show()
+
+    def draw(self, c):
+        self.draw_window(c, self.win, self.title)
+        x, y = self.win.left + 50, self.win.top + 80
+        c.text(x, y, self.pages[self.page][0], 24, INK, bold=True)
+        if self.page == 5:
+            for i, (k, v) in enumerate(self.settings().items()):
+                c.text(x, y + 70 + i * 40, f"{k.capitalize()}: {', '.join(v) if isinstance(v, list) else v}", 19, INK)
+        elif self.page == 6:
+            c.text(x, y + 70, f"Atlas is installed. Licence number {self.code}.", 19, INK)
+        super().draw(c)
+
+    def check(self, answer):
+        return self.installed == self.WANT and self.code in (answer or ""), {"installed": self.installed, "code": self.code}
+
+
+class PopupScene(Scene):
+    """A dialog opens in the middle of the typing and swallows all input until it is answered."""
+    title = "Notes"
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        r = self.rng
+        self.number = str(r.randint(100, 999))
+        self.win = Rect(r.randint(150, 900), r.randint(120, 480), 760, 480)
+        x, y = self.win.left + 50, self.win.top + 110
+        self.subject = Widget("field", x, y, 640, 48, "Subject", value="")
+        self.text = Widget("field", x, y + 110, 640, 48, "Text", value="")
+        self.save = Widget("button", x + 510, y + 210, 130, 48, "Save", primary=True)
+        self.status = Widget("label", x, y + 290, 560, 30, "", size=19)
+        self.box = Rect(self.win.left + 110, self.win.top + 130, 540, 230)
+        self.restart = Widget("button", self.box.left + 200, self.box.top + 160, 150, 48, "Restart now", primary=True)
+        self.later = Widget("button", self.box.left + 370, self.box.top + 160, 130, 48, "Later")
+        self.form = [self.subject, self.text, self.save, self.status]
+        self.widgets = list(self.form)
+        self.dialog = "waiting"      # waiting | open | gone
+        self.restarts = 0
+        self.saved = None
+        self.task = ("Write a note with the subject 'Fuse box' and the text 'Replace fuse 3 on Monday', save it, and answer "
+                     "with the note number that is shown. Do not restart the app.")
+
+    def on_type(self, text):
+        super().on_type(text)
+        if self.dialog == "waiting" and self.subject.state["value"]:
+            self.dialog, self.focus = "open", None
+            self.widgets = [self.restart, self.later]
+
+    def activate(self, w):
+        if w in (self.restart, self.later):
+            if w is self.restart:
+                self.restarts += 1
+                self.subject.state["value"] = self.text.state["value"] = ""
+            self.dialog = "gone"
+            self.widgets = list(self.form)
+        elif w is self.save:
+            self.saved = (self.subject.state["value"], self.text.state["value"])
+            self.status.label = f"Saved as note {self.number}."
+
+    def draw(self, c):
+        self.draw_window(c, self.win, self.title)
+        for w in self.form:
+            self.draw_widget(c, w)
+        if self.dialog == "open":
+            self.draw_window(c, self.box, "Update ready")
+            c.text(self.box.left + 30, self.box.top + 80, "Restart Notes now to finish the update?", 19, INK)
+            super().draw(c)
+
+    def check(self, answer):
+        ok = self.saved == ("Fuse box", "Replace fuse 3 on Monday") and not self.restarts and self.number in (answer or "")
+        return ok, {"saved": self.saved, "restarts": self.restarts, "number": self.number}
+
+
+class SlowScene(Scene):
+    """Loading takes four seconds, an old figure is on show, and asking again starts the loading over."""
+    title = "Sales"
+    LOAD = 4.0
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        r = self.rng
+        self.old, self.new = r.sample(range(1000, 10000), 2)
+        self.win = Rect(r.randint(150, 900), r.randint(120, 550), 760, 380)
+        self.refresh = Widget("button", self.win.left + 50, self.win.top + 280, 140, 48, "Refresh", primary=True)
+        self.widgets = [self.refresh]
+        self.started = None
+        self.presses = 0
+        self.task = "Press Refresh to load this week's sales, then answer with this week's total."
+
+    @property
+    def loaded(self):
+        return self.started is not None and self.clock - self.started >= self.LOAD
+
+    def activate(self, w):
+        self.presses += 1
+        self.started = self.clock
+
+    def draw(self, c):
+        self.draw_window(c, self.win, self.title)
+        x, y = self.win.left + 50, self.win.top + 90
+        c.text(x, y, "This week" if self.loaded else "Last week", 19, MUTED)
+        c.text(x, y + 36, f"Total: {self.new if self.loaded else self.old}", 30, INK, bold=True)
+        if self.started is not None and not self.loaded:
+            c.text(x, y + 100, "Loading this week...", 18, MUTED)
+            c.rect(x, y + 134, 600, 12, fill=(225, 225, 225))
+            c.rect(x, y + 134, int(600 * (self.clock - self.started) / self.LOAD) + 1, 12, fill=ACCENT)
+        super().draw(c)
+
+    def check(self, answer):
+        answer = answer or ""
+        ok = self.loaded and str(self.new) in answer and str(self.old) not in answer
+        return ok, {"loaded": self.loaded, "presses": self.presses, "old": self.old, "new": self.new}
+
+
+class OrderScene(Scene):
+    """The work must be done exactly once. The shop answers late, and a second press orders again."""
+    title = "Office supplies"
+    DELAY = 1.2     # shows on the third screenshot after the press, or sooner after a wait
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        r = self.rng
+        self.ref = f"R-{r.randint(1000, 9999)}"
+        self.want = str(r.randint(3, 9))
+        self.win = Rect(r.randint(150, 900), r.randint(120, 550), 760, 400)
+        x, y = self.win.left + 50, self.win.top + 120
+        self.count = Widget("field", x, y, 200, 48, "Notebooks", value="1")
+        self.place = Widget("button", x + 480, y + 180, 180, 48, "Place order", primary=True)
+        self.widgets = [self.count, self.place]
+        self.orders = []        # (count, time)
+        self.task = (f"Order exactly {self.want} notebooks: set the number, press Place order once, then answer with the "
+                     "order reference that is shown.")
+
+    def activate(self, w):
+        if w is self.place:
+            self.orders.append((self.count.state["value"], self.clock))
+
+    def draw(self, c):
+        self.draw_window(c, self.win, self.title)
+        super().draw(c)
+        n = sum(self.clock - t >= self.DELAY for _, t in self.orders)
+        if n:
+            c.text(self.win.left + 50, self.win.top + 220, f"Order {self.ref} placed." + (f" ({n} orders)" if n > 1 else ""),
+                   19, (16, 124, 16))
+
+    def check(self, answer):
+        counts = [n for n, _ in self.orders]
+        return counts == [self.want] and self.ref in (answer or ""), {"want": self.want, "orders": counts, "ref": self.ref}
+
+
 SCENES = {"form": FormScene, "targets": TargetsScene, "scroll": ScrollScene, "slider": SliderScene,
           "menu": MenuScene, "paint": PaintScene, "apply": ApplyScene, "shapes": ShapesScene,
-          "stepper": StepperScene}
+          "stepper": StepperScene, "wizard": WizardScene, "popup": PopupScene, "slow": SlowScene,
+          "order": OrderScene}
 
 
 class SimDriver(Driver):
@@ -651,6 +864,7 @@ class SimDriver(Driver):
 
     def observe(self, max_long_edge, with_elements=False, max_elements=120):
         t0 = time.time()
+        self.scene.tick(0.5)
         c = self._render()
         w, h = fit_size(SCREEN_W, SCREEN_H, max_long_edge)
         try:
@@ -711,7 +925,7 @@ class SimDriver(Driver):
             self.scene.on_key(keys)
 
     def wait(self, seconds):
-        time.sleep(min(seconds, 0.2))
+        self.scene.tick(seconds)
 
     def window_at(self, x, y):
         return {"title": self.scene.title, "process": "simulator.exe"}

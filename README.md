@@ -138,9 +138,9 @@ Measured 2026-11-19 on Token Harbor's free routes.
 | slider | 2 | drag a slider to a value |
 | menu | 7 | menu → dialog → radio button → confirmation |
 
-Four newer scenes haven't been run with a real model yet: `paint` and `apply`
-tempt a model to go on after the work is done, `shapes` and `stepper` need
-real repetition. The offline tests run them with a scripted model.
+Eight newer scenes and four newer desktop tasks haven't been run with a real model
+yet, only with scripts. [docs/BENCHMARK.md](docs/BENCHMARK.md) says what they test, how to
+compare two versions and what runs on GitHub's machines.
 
 **Desktop** (`eval --which desktop`, same model, real Windows 11 desktop with
 `--protect-existing` and the browser, chat apps and terminal denied): 5/5 checks
@@ -214,6 +214,7 @@ clickwright/
   calibrate.py  capability probe + coordinate calibration
   evaluate.py   simulator and desktop evals
   drivertest.py real-screen click-accuracy test
+  compare.py    two eval results side by side: which differences are larger than the noise
   runlog.py, viewer.py
 profiles/       model profiles + calibration results
 tasks/          desktop eval tasks (TOML)

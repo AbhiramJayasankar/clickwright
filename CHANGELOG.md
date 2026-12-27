@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.3 — 2026-12-27
+
+The benchmark only; the agent is the same.
+
+### Added
+- Real apps on GitHub: every pull request drives Notepad, Paint, Calculator, Explorer and Settings on GitHub's own
+  Windows machine with scripted routes, no model and no key. What works there and what doesn't is in docs/BENCHMARK.md.
+- Four desktop tasks: replace a file, find the last error in a log, add up three files, tidy a folder.
+- Four simulator scenes: `wizard` (long work), `popup` (a dialog in the way), `slow` (late and stale data) and `order`
+  (must be done exactly once).
+- `python -m clickwright.compare before.json after.json` says which differences are larger than the noise.
+- Results record model requests, input, cached and output tokens, and seconds in the model for every task run.
+- A workflow that runs the benchmark with a real model. It is started by hand only and needs a repository secret.
+
+### Fixed
+- `paint-draw-line` passed for an empty picture: it only looked at the size of the file. Now it needs a drawing.
+- `calculator-multiply` passed when Calculator was never used. Its window must show the result now.
+- File tasks failed to notice extra text, stray files or changed neighbours. The folder must now hold exactly what
+  was asked for.
+- The kill switch ended only the current round of an eval with `--repeats`; the next round took the mouse again.
+- A crash in one task no longer loses the results of the others, and an unknown task name is an error instead of an
+  empty result.
+
 ## 0.1.2 — 2026-12-24
 
 ### Added
