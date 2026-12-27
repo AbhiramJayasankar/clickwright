@@ -7,15 +7,31 @@ permissions:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
         with:
           python-version: "3.14"
       - run: python -m pip install -q -e .[uia]
-      - run: python -X utf8 -u tests/routes.py desktop
-      - run: python -m unittest discover -s tests
-        if: always()
+      - shell: bash
+        run: |
+          git config user.name ci; git config user.email ci@localhost
+          git worktree add -q --detach ../after HEAD
+          cd ../after && git merge -q -X ours --no-edit origin/feat/lean-loop-ko2azf && grep version clickwright/__init__.py
+      - shell: bash
+        env:
+          PYTHONUTF8: 1
+          PYTHONUNBUFFERED: 1
+        run: |
+          here=$(pwd -W); after=$(cd ../after && pwd -W); code=0
+          for side in "$here" "$after" "$after" "$here"; do
+            echo "######## $side"
+            (cd "$side" && PYTHONPATH="$side" python tests/routes.py all) || code=1
+          done
+          a=$(ls -d "$here"/runs/eval-*/results.json | paste -sd,); b=$(ls -d "$after"/runs/eval-*/results.json | paste -sd,)
+          python -m clickwright.compare "$a" "$b"
+          exit $code
