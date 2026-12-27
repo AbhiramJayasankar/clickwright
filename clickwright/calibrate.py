@@ -69,11 +69,7 @@ def _ask_point(client, png, w, h, target, mode, max_tokens, instructed=None):
     if instructed:
         q = describe_convention(instructed, w, h) + " " + q
     if mode == "tool_calls":
-        tools = [t for t in A.tool_schemas(instructed or "pixels") if t["function"]["name"] == "click"]
-        if not instructed:
-            # Leave the coordinate system unstated on purpose: we want the model's own convention.
-            tools[0]["function"]["parameters"]["properties"]["x"]["description"] = "x coordinate of the click"
-            tools[0]["function"]["parameters"]["properties"]["y"]["description"] = "y coordinate of the click"
+        tools = A.tool_schemas(instructed or "pixels")      # as in a run; they don't name the coordinate system
         msgs = [{"role": "user", "content": [{"type": "text", "text": q}, image_part(png)]}]
         comp = client.complete(msgs, tools=tools, max_tokens=max_tokens)
         acts = A.from_tool_calls(comp.tool_calls) or A.from_text(comp.content)
@@ -117,8 +113,7 @@ def capabilities(client, max_tokens=2048):
     out["image"] = timed(img)
 
     def tools():
-        r = client.complete([{"role": "user", "content": "Click at x=100, y=200 using the click tool."}],
-                            tools=[t for t in A.tool_schemas("pixels") if t["function"]["name"] == "click"],
+        r = client.complete([{"role": "user", "content": "Click at x=100, y=200."}], tools=A.tool_schemas("pixels"),
                             max_tokens=max_tokens)
         acts = A.from_tool_calls(r.tool_calls)
         good = bool(acts) and not acts[0].error and (acts[0].args.get("x"), acts[0].args.get("y")) == (100, 200)

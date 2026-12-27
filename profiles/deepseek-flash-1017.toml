@@ -3,3 +3,4 @@ model = "deepseek-v4.1-flash-1017"
 coords = "auto"
 output = "tool_calls"
 max_tokens = 6000
+max_long_edge = 1260      # see deepseek-flash-free.toml

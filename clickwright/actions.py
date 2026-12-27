@@ -1,8 +1,7 @@
 """The action set, how models express it, and turning replies into actions.
 
-One internal action set (modelled on Anthropic's computer toolset) is offered
-either as OpenAI function tools or, for models without tool calling, as JSON
-in the reply. Parsing is deliberately tolerant: models mix spellings
+The model gets two function tools, `act` (a list of mouse and keyboard actions)
+and `finish`, or the same as JSON in the reply if it has no tool calling. Parsing is deliberately tolerant: models mix spellings
 ("left_click", "coordinate": [x, y], "keys" vs "text"), so aliases are folded
 into one canonical form before anything runs.
 """
@@ -28,69 +27,33 @@ class Action:
         return {"name": self.name, "args": self.args, "call_id": self.call_id, "error": self.error}
 
 
-def _coord_desc(convention):
-    return {"pixels": "pixel coordinate in the latest screenshot",
-            "norm1000": "coordinate on the 0-1000 grid of the screenshot",
-            "norm999": "coordinate on the 0-999 grid of the screenshot",
-            "norm1": "coordinate from 0 to 1 of the screenshot"}[convention]
+_NAMES = ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "wait", "zoom"]
+_HELP = ("drag: from x,y to x2,y2. scroll: n notches down at x,y, up if negative. key: text is ctrl+s, win, enter..., "
+         "pressed n times. wait: n seconds. zoom: a closer look at x,y to x2,y2; coordinates stay those of the "
+         "screenshot. On a click, text is a key to hold.")
 
 
 def tool_schemas(convention):
-    num = "number" if convention == "norm1" else "integer"
-    c = _coord_desc(convention)
+    """Two tools: act on the screen, and finish."""
+    num, text = {"type": "number" if convention == "norm1" else "integer"}, {"type": "string"}
 
     def fn(name, desc, props, required):
         return {"type": "function", "function": {"name": name, "description": desc, "parameters": {
             "type": "object", "properties": props, "required": required}}}
 
-    xy = {"x": {"type": num, "description": f"x {c}"}, "y": {"type": num, "description": f"y {c}"}}
     return [
-        fn("click", "Move the mouse to (x, y) and click. Use clicks=2 for a double click.",
-           {**xy, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
-            "clicks": {"type": "integer", "enum": [1, 2, 3], "default": 1},
-            "modifiers": {"type": "array", "items": {"type": "string"},
-                          "description": "keys held during the click, e.g. [\"ctrl\"] or [\"shift\"]"}},
-           ["x", "y"]),
-        fn("move", "Move the mouse to (x, y) without clicking (e.g. to reveal a hover menu).", xy, ["x", "y"]),
-        fn("drag", "Press the left button at (x1, y1), drag to (x2, y2) and release.",
-           {"x1": {"type": num}, "y1": {"type": num}, "x2": {"type": num}, "y2": {"type": num}},
-           ["x1", "y1", "x2", "y2"]),
-        fn("scroll", "Scroll the mouse wheel with the pointer at (x, y).",
-           {**xy, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
-            "amount": {"type": "integer", "description": "wheel notches, 1-15 (about 3 lines each)",
-                       "default": 3}},
-           ["x", "y", "direction"]),
-        fn("type", "Type text into the focused control. \\n presses Enter.",
-           {"text": {"type": "string"}}, ["text"]),
-        fn("key", "Press a key or key combination, e.g. \"enter\", \"ctrl+s\", \"alt+f4\", \"ctrl+shift+t\".",
-           {"keys": {"type": "string"}, "repeat": {"type": "integer", "default": 1}}, ["keys"]),
-        fn("wait", "Wait for the screen to update (loading, animations), then look again.",
-           {"seconds": {"type": "number", "default": 1.0}}, []),
-        fn("zoom", "Look at a region of the screenshot in more detail (x1,y1 top-left, x2,y2 bottom-right). "
-                   "Coordinates in later actions still refer to the full screenshot.",
-           {"x1": {"type": num}, "y1": {"type": num}, "x2": {"type": num}, "y2": {"type": num}},
-           ["x1", "y1", "x2", "y2"]),
-        fn("screenshot", "Take a fresh screenshot without doing anything.", {}, []),
-        fn("answer", "Finish the task. Put the result or a short report in text. "
-                     "Set success=false if the task could not be done.",
-           {"text": {"type": "string"}, "success": {"type": "boolean", "default": True}}, ["text"]),
+        fn("act", "Act in this order, then see the screen. " + _HELP,
+           {"actions": {"type": "array", "items": {"type": "object", "properties": {
+               "action": {"type": "string", "enum": _NAMES}, "x": num, "y": num, "x2": num, "y2": num,
+               "text": text, "n": {"type": "integer"}}, "required": ["action"]}}}, ["actions"]),
+        fn("finish", "End the task.", {"answer": text, "success": {"type": "boolean"}}, ["answer"]),
     ]
 
 
-JSON_FORMAT_HELP = """Reply with your reasoning in one or two short sentences, then exactly one JSON object:
-{"actions": [ {"action": "<name>", ...arguments...}, ... ]}
-Actions and arguments:
-  click x y [button=left|right|middle] [clicks=1|2|3] [modifiers=["ctrl"]]
-  move x y
-  drag x1 y1 x2 y2
-  scroll x y direction=up|down|left|right [amount=3]
-  type text
-  key keys (e.g. "ctrl+s") [repeat=1]
-  wait [seconds=1]
-  zoom x1 y1 x2 y2
-  screenshot
-  answer text [success=true]   (finishes the task)
-Example: {"actions": [{"action": "click", "x": 412, "y": 230}, {"action": "type", "text": "hello"}]}"""
+# For models without tool calling: the same actions as JSON in the reply.
+JSON_HELP = (f"Reply with one JSON object: {{\"actions\": [{{\"action\": \"click\", \"x\": 412, \"y\": 230}}, "
+             f"{{\"action\": \"type\", \"text\": \"hello\"}}]}}. Actions: {', '.join(_NAMES)}. {_HELP} "
+             "To end the task: {\"action\": \"finish\", \"answer\": \"...\", \"success\": true}")
 
 
 # --- normalisation ----------------------------------------------------------
@@ -111,6 +74,9 @@ _ALIASES = {
     "final_answer": ("answer", {}), "complete": ("answer", {}), "stop": ("answer", {}),
     "fail": ("answer", {"success": False}),
 }
+
+
+_HOLD = re.compile(r"((ctrl|control|shift|alt|win)[+\s,]*)+", re.I)
 
 
 def _num(v):
@@ -145,7 +111,7 @@ def normalise(name, args):
         raise ValueError("the action must be a name, with its arguments beside it")
     name = _clean_name(name or "")
     args = dict(args or {})
-    if name in ("computer", "computer_use", "gui", "mouse", "keyboard", "action") and "action" in args:
+    if name in ("computer", "computer_use", "gui", "mouse", "keyboard", "action", "act") and "action" in args:
         name = _clean_name(str(args.pop("action")))
     if name in _ALIASES:
         name, implied = _ALIASES[name]
@@ -174,13 +140,17 @@ def normalise(name, args):
         if clicks not in (1, 2, 3):
             raise ValueError("clicks must be 1, 2 or 3")
         out["clicks"] = clicks
-        mods = args.get("modifiers", args.get("modifier", args.get("text")))
+        mods = args.get("modifiers", args.get("modifier"))
+        if mods is None and _HOLD.fullmatch(str(args.get("text"))):   # any other text only names the target
+            mods = args["text"]
         if isinstance(mods, str):
             mods = [m for m in re.split(r"[+\s,]+", mods) if m]
         out["modifiers"] = [str(m) for m in (mods or [])]
     elif name in ("drag", "zoom"):
         if all(k in args for k in ("x1", "y1", "x2", "y2")):
             out.update({k: _num(args[k]) for k in ("x1", "y1", "x2", "y2")})
+        elif all(k in args for k in ("x", "y", "x2", "y2")):
+            out.update({k: _num(args[a]) for k, a in (("x1", "x"), ("y1", "y"), ("x2", "x2"), ("y2", "y2"))})
         elif "region" in args and isinstance(args["region"], (list, tuple)) and len(args["region"]) == 4:
             out.update(dict(zip(("x1", "y1", "x2", "y2"), (_num(v) for v in args["region"]))))
         else:
@@ -196,8 +166,10 @@ def normalise(name, args):
         if direction not in ("up", "down", "left", "right"):
             raise ValueError("direction must be up, down, left or right")
         out["direction"] = direction
-        amount = int(_num(args.get("amount", args.get("scroll_amount", args.get("clicks", 3)))))
-        out["amount"] = max(1, min(15, amount))
+        amount = int(_num(args.get("n", args.get("amount", args.get("scroll_amount", args.get("clicks", 3))))))
+        if amount < 0:
+            out["direction"] = {"down": "up", "right": "left"}.get(direction, direction)
+        out["amount"] = max(1, min(15, abs(amount)))
     elif name == "type":
         text = args.get("text", args.get("content", args.get("value")))
         if not isinstance(text, str) or text == "":
@@ -210,9 +182,9 @@ def normalise(name, args):
         if not isinstance(keys, str) or not keys.strip():
             raise ValueError("key needs keys, e.g. \"ctrl+s\"")
         out["keys"] = keys.strip()
-        out["repeat"] = max(1, min(50, int(_num(args.get("repeat", 1)))))
+        out["repeat"] = max(1, min(50, int(_num(args.get("n", args.get("repeat", 1))))))
     elif name == "wait":
-        out["seconds"] = max(0.0, min(30.0, float(_num(args.get("seconds", args.get("duration", 1.0))))))
+        out["seconds"] = max(0.0, min(30.0, float(_num(args.get("n", args.get("seconds", args.get("duration", 1.0)))))))
     elif name == "answer":
         text = args.get("text", args.get("content", args.get("answer", args.get("result", ""))))
         out["text"] = text if isinstance(text, str) else json.dumps(text)
@@ -223,20 +195,55 @@ def normalise(name, args):
     return name, out
 
 
+def _listed(args):
+    """The entries of an {"actions": [...]} object, or None if it isn't one."""
+    items = args.get("actions")
+    if isinstance(items, str):      # some models write the list as text
+        items = json.loads(items)
+    if isinstance(items, dict):
+        items = [items]
+    return items if isinstance(items, list) else None
+
+
+def _from_item(item, call_id=None):
+    """One entry of an actions list, or an OpenAI-style {"name", "arguments"} object."""
+    if not isinstance(item, dict):
+        return Action("?", {}, call_id, item, error="each action must be an object")
+    args = dict(item)
+    if "name" in args and "arguments" in args:
+        name, args = args["name"], args["arguments"]
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                args = {}
+    else:
+        name = args.pop("action", None) or args.pop("name", None) or args.pop("type", None)
+    try:
+        return Action(*normalise(name, args), call_id, item)
+    except (ValueError, TypeError) as e:
+        return Action(str(name), {}, call_id, item, error=str(e))
+
+
 def from_tool_calls(tool_calls):
     actions = []
     for tc in tool_calls or []:
         fnc = tc.get("function") or {}
-        name = fnc.get("name", "")
+        name, call_id = fnc.get("name") or "", tc.get("id")
         raw_args = fnc.get("arguments") or "{}"
         try:
             args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             if not isinstance(args, dict):
                 raise ValueError("arguments must be a JSON object")
-            cname, cargs = normalise(name, args)
-            actions.append(Action(cname, cargs, tc.get("id"), tc))
-        except (ValueError, TypeError, json.JSONDecodeError) as e:
-            actions.append(Action(name or "?", {}, tc.get("id"), tc, error=str(e)))
+            items = _listed(args)
+            if items:
+                actions += [_from_item(it, call_id) for it in items]
+            elif _clean_name(name) == "act" and "action" not in args:
+                raise ValueError("actions must be a list with at least one action")
+            else:
+                actions.append(Action(*normalise(name, args), call_id, tc))
+        except (ValueError, TypeError) as e:
+            actions.append(Action(name or "?", {}, call_id, tc, error=str(e)))
     return actions
 
 
@@ -278,33 +285,12 @@ def from_text(text):
             obj = json.loads(blob)
         except json.JSONDecodeError:
             continue
-        items = None
-        if isinstance(obj, dict):
-            if isinstance(obj.get("actions"), list):
-                items = obj["actions"]
-            elif "action" in obj or "name" in obj or "type" in obj:
-                items = [obj]
-        if items is None:
+        if not isinstance(obj, dict):
             continue
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            it = dict(it)
-            if "name" in it and "arguments" in it:
-                name, args = it["name"], it["arguments"]
-                if isinstance(args, str):
-                    try:
-                        args = json.loads(args)
-                    except json.JSONDecodeError:
-                        args = {}
-            else:
-                name = it.pop("action", None) or it.pop("name", None) or it.pop("type", None)
-                args = it
-            try:
-                cname, cargs = normalise(name, args)
-                actions.append(Action(cname, cargs, None, it))
-            except (ValueError, TypeError) as e:
-                actions.append(Action(str(name), {}, None, it, error=str(e)))
+        items = obj["actions"] if isinstance(obj.get("actions"), list) else [obj]
+        if items == [obj] and not {"action", "name", "type"} & set(obj):
+            continue
+        actions = [_from_item(it) for it in items if isinstance(it, dict)]
         if actions:
             return actions
     # Function-call style: click(412, 230) / click(x=412, y=230) / type("hi")

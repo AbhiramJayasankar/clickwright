@@ -11,7 +11,7 @@ from unittest import mock
 
 from clickwright import llm
 from clickwright.llm import ChatClient, ModelError
-from support import FakeDesktop, ScriptedClient, call, live_images, png_of, profile, run_agent, window
+from support import FakeDesktop, call, live_images, png_of, profile, run_agent, window
 
 KEY = "sk-secret-123"
 
@@ -226,8 +226,8 @@ class InTheLoop(WithServer):
         self.assertEqual((res.status, len(srv.requests)), ("error", 2))
 
     def test_413_drops_every_screenshot_but_the_newest(self):
-        look = ok(tool_calls=[call("screenshot", {})])
-        srv, res = self.run_against(look, look, (413, {}), ok(tool_calls=[call("answer", {"text": "x"})]),
+        press = ok(tool_calls=[call("key", {"keys": "a"})])
+        srv, res = self.run_against(press, press, (413, {}), ok(tool_calls=[call("answer", {"text": "x"})]),
                                     keep_screenshots=5)
         self.assertEqual(res.status, "done")
         self.assertEqual([len(live_images(json.loads(r)["messages"])) for r in srv.requests], [1, 2, 3, 1])
@@ -246,6 +246,7 @@ class SizeCap(WithServer):
         def observe(*a, **k):    # a different picture each time, so the newest can be told apart
             obs = plain(*a, **k)
             obs.png += bytes([len(shots)])
+            obs.look = len(shots)
             shots.append(obs.png)
             return obs
         d.observe = observe
@@ -274,11 +275,11 @@ class SizeCap(WithServer):
         sent, _ = self.requests(2, max_request_mb=0.01)
         self.assertEqual([len(live_images(json.loads(b)["messages"])) for b in sent], [1, 1, 1])
 
-    def test_without_a_cap_old_screenshots_leave_in_batches(self):
-        sent, _ = self.requests(8, keep_screenshots=2, evict_batch=3)
-        counts = [len(live_images(json.loads(b)["messages"])) for b in sent]
-        self.assertEqual(counts, [1, 2, 3, 4, 2, 3, 4, 2, 3])
-        self.assertIn("[screenshot evicted]", sent[-1].decode())
+    def test_without_a_cap_the_newest_ones_stay(self):
+        for keep in (1, 3):
+            sent, _ = self.requests(6, keep_screenshots=keep)
+            self.assertEqual([len(live_images(json.loads(b)["messages"])) for b in sent],
+                             [min(n, keep) for n in range(1, 8)])
 
 
 if __name__ == "__main__":

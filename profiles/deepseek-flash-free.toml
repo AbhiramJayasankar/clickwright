@@ -3,5 +3,7 @@ model = "deepseek-v4.1-flash:free"
 coords = "auto"          # filled in by `calibrate`; falls back to pixels
 output = "tool_calls"
 max_tokens = 6000        # it thinks a lot; 600 was not enough for one screenshot
+max_long_edge = 1260      # it reads pictures in 42 px squares; 1280 costs 9% more tokens for a row of slivers
 notes = "Free route; Token Harbor does not say whether it serves the 1017 snapshot."
 max_request_mb = 3.8      # Token Harbor free accounts reject requests over 4 MB
+# extra_body = { reasoning_effort = "low" }   # less thinking per step (low, high or max); not measured here

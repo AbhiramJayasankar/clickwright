@@ -107,7 +107,7 @@ def write_report(run_dir):
             + "".join(acts)
             + (f"<details><summary>reasoning ({len(s['reasoning'])} chars)</summary><pre>{e(s['reasoning'])}</pre></details>"
                if s.get("reasoning") else "")
-            + f"<details><summary>details</summary><pre>{e(json.dumps({k: s.get(k) for k in ('foreground', 'cursor', 'frame', 'elements', 'capture_ms', 'attempts', 'tool_calls')}, indent=1, default=str))}</pre></details>"
+            + f"<details><summary>details</summary><pre>{e(json.dumps({k: s.get(k) for k in ('foreground', 'cursor', 'frame', 'capture_ms', 'attempts', 'tool_calls')}, indent=1, default=str))}</pre></details>"
             + "</div></section>")
     out.append("</main></html>")
     path = run_dir / "report.html"

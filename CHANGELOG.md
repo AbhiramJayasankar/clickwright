@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.2.0 — 2026-12-27
+
+Leaner: about 60% fewer input tokens per request, and a task is all it needs.
+
+### Added
+- `clickwright "task"` is enough to start. `clickwright` alone asks for tasks, one after the other.
+- The terminal it was started from is minimised while it works and comes back afterwards, unless `--confirm` needs it.
+- After each action Clickwright waits until the screen has reacted and holds still, instead of a fixed 0.35 s. This
+  also happens between the actions of one reply, so "open Start, type, Enter" can go in one.
+- In long runs, steps older than the last 40 replies leave the conversation, about 20 at a time.
+
+### Changed
+- The model gets two tools instead of ten: `act`, a list of mouse and keyboard actions, and `finish`. Replies with the
+  old names are still understood.
+- The system prompt and tool descriptions are much shorter. Text beside a screenshot now only says what the picture
+  doesn't show: an action that failed, a private window in focus, a screen that did not change.
+- Only the newest screenshot stays in the conversation (`keep_screenshots = 1`). One that shows no change is not sent
+  again, and a zoom is sent for one reply only, at most at twice its real size.
+- Models that finish but don't stop: the task comes up again every 10 steps with "finish if this is done", and a run
+  ends as `stuck` after 6 replies in a row that changed nothing on the screen.
+- DeepSeek profiles send 1260 px screenshots. The model reads pictures in 42 px squares, so 1280 cost 9% more.
+- Eight retries instead of five when the provider is busy.
+
+### Fixed
+- A tool call that was cut off is no longer sent back to the provider as broken JSON.
+
+### Removed
+- `repeats.py` and `repeat_limit`: the two rules above replace them.
+- `--hints` and the profile settings `element_hints` and `max_elements`: no lists of screen elements any more.
+- `evict_batch`: with one screenshot there is nothing to batch. Take these settings out of your own profiles.
+
 ## 0.1.2 — 2026-12-24
 
 ### Added

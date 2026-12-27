@@ -9,7 +9,6 @@ import time
 from dataclasses import dataclass, field
 
 from .geometry import Frame, Rect, fit_size
-from .repeats import tile_hashes
 
 
 @dataclass
@@ -18,21 +17,26 @@ class Observation:
     frame: Frame
     cursor: tuple | None = None          # screen coords, None if hidden/outside
     foreground: dict | None = None       # {"title", "process", ...}
-    elements: list = field(default_factory=list)  # [{"role","name","rect"(screen)}]
+    elements: list = field(default_factory=list)  # not used by the agent
     target: str = ""
     taken_at: float = field(default_factory=time.time)
     capture_ms: float = 0.0
     redacted: int = 0                    # number of blacked-out areas
-    note: str = ""                       # extra text for the model about this observation
-    foreground_private: bool = False     # keep its title out of the text for the model
-    tiles: list | None = None            # repeats.tile_hashes of the picture, to notice what changed
+    look: int | None = None              # hash of what the screen shows, to tell whether it changed
+
+    def __post_init__(self):
+        if self.look is None:
+            self.look = hash(self.png)
+
+    def same_screen(self, old):
+        return (self.frame, self.look) == (old.frame, old.look)
 
 
 class Driver:
     """Interface. Coordinates are screen pixels."""
     name = "abstract"
 
-    def observe(self, max_long_edge, with_elements=False, max_elements=120) -> Observation:
+    def observe(self, max_long_edge) -> Observation:
         raise NotImplementedError
 
     def zoom(self, region: Rect, max_long_edge) -> tuple:
@@ -73,8 +77,7 @@ class Driver:
         return None
 
     def settle(self):
-        """Give the UI a moment to react after an action."""
-        time.sleep(0.35)
+        """Wait until the screen has reacted to the last input."""
 
     def close(self):
         pass
@@ -85,18 +88,19 @@ class WindowsDriver(Driver):
     monitors) or 'window:<regex>' (only that window's area)."""
     name = "windows"
 
-    def __init__(self, target="monitor:0", draw_cursor=True, settle_seconds=0.35, protect=None):
+    REACT, STILL, LONGEST, POLL = 0.6, 0.2, 3.0, 0.05   # seconds, see settle()
+
+    def __init__(self, target="monitor:0", draw_cursor=True, protect=None):
         from .win.dpi import ensure_dpi_aware
         ensure_dpi_aware()  # physical pixels everywhere
         from .win import screen, input as winput, windows, uia
         self._screen, self._input, self._windows, self._uia = screen, winput, windows, uia
         self.target = target
         self.draw_cursor = draw_cursor
-        self.settle_seconds = settle_seconds
         # protect(window_dict) -> True blacks that window out of every screenshot
         self.protect = protect
         self._hwnd = None
-        self._last_redactions = []
+        self._before = None     # the screen just before the last input
         if target.startswith("window:"):
             w = windows.find(target.split(":", 1)[1])
             if not w:
@@ -122,23 +126,19 @@ class WindowsDriver(Driver):
         idx = int(self.target.split(":", 1)[1] or 0)
         return self._screen.monitors()[idx].rect
 
-    def observe(self, max_long_edge, with_elements=False, max_elements=120):
+    def observe(self, max_long_edge):
         t0 = time.time()
         region = self.region()
+        # Compared without the pointer: it would hide what a click changed under it.
+        bare = self._screen.capture(region, max_long_edge=max_long_edge, draw_cursor=False)
+        self._redact(bare)
         cap = self._screen.capture(region, max_long_edge=max_long_edge, draw_cursor=self.draw_cursor)
         n_redacted = self._redact(cap)
         fg = self._windows.foreground()
         png = cap.png()
-        elements = []
-        if with_elements:
-            win = self._windows.info(self._hwnd) if self._hwnd else fg
-            if win and not (self.protect and self.protect(win.to_dict())):
-                elements = self._uia.elements(win.hwnd, region, max_elements=max_elements)
         cursor = cap.cursor if cap.cursor and region.contains(*cap.cursor) else None
-        if elements and self.protect:
-            elements = [e for e in elements if not self._in_redacted(e["rect"])]
-        return Observation(png, cap.frame, cursor, fg.to_dict() if fg else None, elements, self.target,
-                           redacted=n_redacted, tiles=tile_hashes(cap.bgra, cap.frame.image_w, cap.frame.image_h),
+        return Observation(png, cap.frame, cursor, fg.to_dict() if fg else None, target=self.target,
+                           redacted=n_redacted, look=hash(bare.bgra),
                            capture_ms=(time.time() - t0) * 1000)
 
     def redaction_rects(self):
@@ -147,14 +147,9 @@ class WindowsDriver(Driver):
         from .geometry import redaction_rects
         return redaction_rects(self._windows.visible_stack(), self.protect)
 
-    def _in_redacted(self, rect):
-        l, t, r, b = rect
-        cx, cy = (l + r) / 2, (t + b) / 2
-        return any(x.contains(cx, cy) for x in self._last_redactions)
-
     def _redact(self, cap):
         """Black out protected windows in a capture (in place). Returns the count."""
-        self._last_redactions = rects = self.redaction_rects()
+        rects = self.redaction_rects()
         if not rects:
             return 0
         f = cap.frame
@@ -178,29 +173,35 @@ class WindowsDriver(Driver):
 
     def zoom(self, region, max_long_edge):
         w, h = fit_size(region.width, region.height, max_long_edge, allow_upscale=True)
-        # Do not blow tiny regions up beyond 4x; it only adds blur and tokens.
-        f = min(1.0, 4 * region.width / w)
+        # Twice the real size is enough to read anything; more only adds blur and tokens.
+        f = min(1.0, 2 * region.width / w)
         w, h = max(1, round(w * f)), max(1, round(h * f))
         cap = self._screen.capture(region, image_w=w, image_h=h, draw_cursor=self.draw_cursor)
         self._redact(cap)
         return cap.png(), w, h
 
     def click(self, x, y, button="left", clicks=1, modifiers=()):
+        self._before = self._glance()
         self._input.click(x, y, button, clicks, modifiers)
 
     def move(self, x, y):
+        self._before = self._glance()
         self._input.move_to(x, y)
 
     def drag(self, x1, y1, x2, y2):
+        self._before = self._glance()
         self._input.drag(x1, y1, x2, y2)
 
     def scroll(self, x, y, direction, amount):
+        self._before = self._glance()
         self._input.scroll(x, y, direction, amount)
 
     def type_text(self, text):
+        self._before = self._glance()
         self._input.type_text(text)
 
     def key(self, keys, repeat=1):
+        self._before = self._glance()
         self._input.key(keys, repeat)
 
     def window_at(self, x, y):
@@ -217,5 +218,24 @@ class WindowsDriver(Driver):
     def cursor(self):
         return self._screen.cursor_pos()
 
+    def _glance(self):
+        """A small picture of the screen, cheap enough to take many times a second. It never leaves this process."""
+        try:
+            cap = self._screen.capture(self.region(), max_long_edge=480, draw_cursor=False)
+            self._redact(cap)   # a video in a private window must not look like movement
+            return cap.bgra
+        except (OSError, RuntimeError):     # the window is closing, or the secure desktop is up
+            return None
+
     def settle(self):
-        time.sleep(self.settle_seconds)
+        """Wait for the screen to react to the last input and then to hold still. An input without any
+        visible effect costs REACT seconds, a screen that never holds still LONGEST."""
+        start = changed_at = time.monotonic()
+        last, reacted = self._before, False
+        while True:
+            time.sleep(self.POLL)
+            now, t = self._glance(), time.monotonic()
+            if now != last:
+                last, reacted, changed_at = now, True, t
+            if t - start >= self.LONGEST or t - changed_at >= (self.STILL if reacted else self.REACT):
+                return
