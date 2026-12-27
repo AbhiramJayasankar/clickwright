@@ -4,9 +4,9 @@ judges right. No key and no model are used.
     python tests/routes.py sim|desktop|all [task ...]       (desktop moves the mouse!)
 
 A small server on this machine plays the model, so the whole program runs as it does with a real one.
-Its token counts are estimates from the size of the real requests: 4 characters a token, a picture
-width x height / 750, and cached is the part that starts exactly like the request before. That is
-enough to compare how much two versions send.
+Its token counts are estimates from the size of the real requests: 4 characters a token, pictures as
+DeepSeek counts them (42 px squares, see profiles/calibration), and cached is the part that starts
+exactly like the request before. That is enough to compare how much two versions send.
 
 A route is a generator of steps in *screen* pixels: ("click", x, y), ("drag", x1, y1, x2, y2),
 ("scroll", x, y, notches down), ("type", text), ("key", keys), ("wait", seconds) and ("answer", text),
@@ -20,13 +20,12 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 sys.coinit_flags = 0    # COM for any thread: the server's thread reads UI Automation too
 
 from clickwright import png                               # noqa: E402
 from clickwright.config import Profile                    # noqa: E402
-from clickwright.evaluate import run_eval, shown      # noqa: E402
+from clickwright.evaluate import run_eval, shown        # noqa: E402
 from clickwright.geometry import Rect                     # noqa: E402
 
 
@@ -119,7 +118,7 @@ class RouteModel:
 
         def tokens(part):
             data, size = part
-            return size[0] * size[1] / 750 if size else len(data) / 4
+            return (-(-size[0] // 42) + 1) * -(-size[1] // 42) if size else len(data) / 4
         same = 0
         while same < min(len(parts), len(self.last)) and parts[same] == self.last[same]:
             same += 1

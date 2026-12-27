@@ -51,8 +51,8 @@ two builds take turns, so that a slow spell at the provider falls on both.
 model, so the whole program runs as it does with a real one. That proves each task can be solved and its
 check judges right, and it runs on GitHub for every pull request. It says nothing about a model.
 
-Its token counts are estimates from the size of the real requests (4 characters a token, a picture width x
-height / 750, cached is the part that starts like the request before). "Seconds in the model" is the time the
+Its token counts are estimates from the size of the real requests (4 characters a token, pictures
+counted in 42 px squares as DeepSeek does, cached is the part that starts like the request before). "Seconds in the model" is the time the
 script waits for windows. So the routes show what a version sends for the same steps, not how many
 steps a model would need.
 

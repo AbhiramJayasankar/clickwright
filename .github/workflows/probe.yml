@@ -32,6 +32,6 @@ jobs:
             echo "######## $side"
             (cd "$side" && PYTHONPATH="$side" python tests/routes.py all) || code=1
           done
-          a=$(ls -d "$here"/runs/eval-*/results.json | paste -sd,); b=$(ls -d "$after"/runs/eval-*/results.json | paste -sd,)
+          a=$(ls -d "$here"/runs/eval-*-route/results.json | paste -sd,); b=$(ls -d "$after"/runs/eval-*-route/results.json | paste -sd,)
           python -m clickwright.compare "$a" "$b"
           exit $code

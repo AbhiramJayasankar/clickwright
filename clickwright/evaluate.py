@@ -91,7 +91,7 @@ def _check_picture(c, answer, work):
         colour = px[i:i + 3]
         counts[colour] = counts.get(colour, 0) + 1
     drawn = sum(counts.values()) - max(counts.values())
-    return drawn >= c["pixels"], f"{drawn} pixels differ from the background"
+    return drawn >= c["pixels"], f"{drawn} pixels differ from the background, {p.stat().st_size} bytes"
 
 
 def _check_answer(c, answer, work):
